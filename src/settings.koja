@@ -1,0 +1,31 @@
+@doc """
+What one end of a connection announces to its peer. Every field has a
+default, so a call site names only what it changes, as in
+`Settings{max_concurrent_streams: 250}`.
+
+- `header_table_size` caps the HPACK table that the peer uses to
+  compress the headers it sends.
+- `initial_window_size` is the flow control window of each new
+  stream, in bytes.
+- `max_concurrent_streams` caps the streams that the peer has open
+  at one time.
+- `max_frame_size` caps the payload of one frame that the peer
+  sends.
+- `max_header_list_size` caps the headers of one message that the
+  peer sends, in bytes.
+
+A connection clamps a value that the protocol does not allow.
+`header_table_size` and `max_concurrent_streams` are at least 0.
+`initial_window_size` is 0 to 2147483647, `max_frame_size` is 16384
+to 16777215, and `max_header_list_size` is at least 0.
+
+`initial_window_size`, `max_concurrent_streams`, `max_frame_size`,
+and `header_table_size` take effect when the peer acknowledges them.
+"""
+struct Settings
+  header_table_size: Int = 4096
+  initial_window_size: Int = 65535
+  max_concurrent_streams: Int = 100
+  max_frame_size: Int = 16384
+  max_header_list_size: Int = 16384
+end

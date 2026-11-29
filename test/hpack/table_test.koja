@@ -1,0 +1,96 @@
+# A field with a size of 57.
+priv fn authority_field -> HPACK.Field
+  HPACK.Field{name: <<":authority">>, value: <<"www.example.com">>}
+end
+
+# A field with a size of 53.
+priv fn cache_field -> HPACK.Field
+  HPACK.Field{name: <<"cache-control">>, value: <<"no-cache">>}
+end
+
+test "the size of a field is its bytes plus 32"
+  assert authority_field().size() == 57
+  assert HPACK.Field{name: <<>>, value: <<>>}.size() == 32
+end
+
+test "index 1 to index 61 are the static table"
+  table = HPACK.Table{}
+  first = HPACK.Field{name: <<":authority">>, value: <<>>}
+  second = HPACK.Field{name: <<":method">>, value: <<"GET">>}
+  last = HPACK.Field{name: <<"www-authenticate">>, value: <<>>}
+
+  assert table.get(1) == Option.Some(first)
+  assert table.get(2) == Option.Some(second)
+  assert table.get(61) == Option.Some(last)
+  assert STATIC_TABLE.length() == STATIC_TABLE_SIZE
+end
+
+test "an index outside the tables names no entry"
+  table = HPACK.Table{}.add(authority_field())
+
+  assert table.get(0) == Option.None
+  assert table.get(-1) == Option.None
+  assert table.get(63) == Option.None
+end
+
+test "the newest entry of the dynamic table has index 62"
+  table = HPACK.Table{}.add(authority_field()).add(cache_field())
+
+  assert table.get(62) == Option.Some(cache_field())
+  assert table.get(63) == Option.Some(authority_field())
+  assert table.size == 110
+end
+
+test "a table that is full drops its oldest entries"
+  table = HPACK.Table.new(110).add(authority_field()).add(cache_field())
+  table = table.add(cache_field())
+
+  assert table.entries == [cache_field(), cache_field()]
+  assert table.size == 106
+end
+
+test "a field that is larger than the table empties it"
+  table = HPACK.Table.new(60).add(cache_field())
+  table = table.add(
+    HPACK.Field{name: <<"custom-key">>, value: <<"a longer custom value">>},
+  )
+
+  assert table.entries.empty?()
+  assert table.size == 0
+end
+
+test "a smaller table drops its oldest entries"
+  table = HPACK.Table{}.add(authority_field()).add(cache_field())
+  table = table.resize(60)
+
+  assert table.entries == [cache_field()]
+  assert table.max_size == 60
+  assert table.size == 53
+  assert table.resize(0).entries.empty?()
+end
+
+test "find gives the index of an entry with the same name and value"
+  table = HPACK.Table{}.add(authority_field()).add(cache_field())
+  get = HPACK.Field{name: <<":method">>, value: <<"GET">>}
+
+  assert table.find(get) == HPACK.Match.Exact(2)
+  assert table.find(cache_field()) == HPACK.Match.Exact(62)
+  assert table.find(authority_field()) == HPACK.Match.Exact(63)
+end
+
+test "find gives the first index with the same name when no value matches"
+  table = HPACK.Table{}.add(
+    HPACK.Field{name: <<"custom-key">>, value: <<"one">>},
+  )
+  put = HPACK.Field{name: <<":method">>, value: <<"PUT">>}
+  custom = HPACK.Field{name: <<"custom-key">>, value: <<"two">>}
+
+  assert table.find(put) == HPACK.Match.Name(2)
+  assert table.find(custom) == HPACK.Match.Name(62)
+end
+
+test "find gives nothing for a name that no entry has"
+  field = HPACK.Field{name: <<"custom-key">>, value: <<"one">>}
+
+  assert HPACK.Table{}.find(field) == HPACK.Match.None
+end

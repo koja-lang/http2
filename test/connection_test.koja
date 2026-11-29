@@ -1,0 +1,547 @@
+alias HTTP.Method
+
+test "a new client sends the preface and its settings"
+  conn = Connection.new(Connection.Role.Client, Settings{})
+  (_, output) = conn.take_output()
+  values = [(1, 4096), (2, 0), (3, 100), (4, 65535), (5, 16384), (6, 16384)]
+
+  assert slice_bytes(output, 0, 24) == PREFACE
+  assert frames_in(output) == [Frame.Settings{ack: false, values: values}]
+end
+
+test "a new server sends its settings"
+  settings = Settings{initial_window_size: 1000, max_concurrent_streams: 7}
+  conn = Connection.new(Connection.Role.Server, settings)
+  (_, output) = conn.take_output()
+  values = [(1, 4096), (3, 7), (4, 1000), (5, 16384), (6, 16384)]
+
+  assert frames_in(output) == [Frame.Settings{ack: false, values: values}]
+end
+
+test "a setting outside its range moves to the nearest value"
+  settings = Settings{
+    header_table_size: -1,
+    initial_window_size: 4294967296,
+    max_concurrent_streams: -5,
+    max_frame_size: 1,
+    max_header_list_size: -1,
+  }
+  conn = Connection.new(Connection.Role.Server, settings)
+  expected = Settings{
+    header_table_size: 0,
+    initial_window_size: 2147483647,
+    max_concurrent_streams: 0,
+    max_frame_size: 16384,
+    max_header_list_size: 0,
+  }
+  large = Connection.new(
+    Connection.Role.Server,
+    Settings{max_frame_size: 99999999},
+  )
+
+  assert conn.settings == expected
+  assert large.settings.max_frame_size == 16777215
+end
+
+test "take_output clears the output"
+  (conn, first) = Connection.new(Connection.Role.Server, Settings{})
+    .take_output()
+  (_, second) = conn.take_output()
+
+  assert first.byte_size() > 0
+  assert second == <<>>
+end
+
+test "a server reads a preface that arrives in pieces"
+  conn = Connection.new(Connection.Role.Server, Settings{})
+  (conn, _) = conn.take_output()
+  (conn, events) = conn.read(slice_bytes(PREFACE, 0, 10))
+
+  assert events.empty?()
+  assert conn.preface
+
+  (conn, events) = conn.read(drop_bytes(PREFACE, 10))
+
+  assert events.empty?()
+  assert not conn.preface
+  assert not conn.closed
+end
+
+test "bytes that are not the preface close a server"
+  conn = Connection.new(Connection.Role.Server, Settings{})
+  (conn, _) = conn.take_output()
+  (conn, events) = conn.read(<<"GET / HTTP/1.1\r\n">>)
+  (conn, output) = conn.take_output()
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+  assert frames_in(output) == [goaway(ErrorCode.ProtocolError, 0)]
+  assert conn.closed
+end
+
+test "the settings of the peer get an acknowledgment"
+  conn = Connection.new(Connection.Role.Client, Settings{})
+  (conn, _) = conn.take_output()
+  (conn, events, sent) = exchange(conn, [bare_settings()])
+
+  assert events.empty?()
+  assert sent == [settings_ack()]
+  assert conn.settings_received
+end
+
+test "a first frame that is not SETTINGS closes the connection"
+  conn = Connection.new(Connection.Role.Client, Settings{})
+  (conn, _) = conn.take_output()
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  (_, events, sent) = exchange(conn, [ping])
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+  assert sent == [goaway(ErrorCode.ProtocolError, 0)]
+end
+
+test "an acknowledgment as the first frame closes the connection"
+  conn = Connection.new(Connection.Role.Client, Settings{})
+  (_, events) = conn.read(bytes_of([settings_ack()]))
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+end
+
+test "a frame can arrive in pieces"
+  conn = open_server(Settings{})
+  bytes = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}.encode()
+  (conn, events) = conn.read(slice_bytes(bytes, 0, 5))
+
+  assert events.empty?()
+  assert conn.buffer.byte_size() == 5
+
+  (conn, _) = conn.read(drop_bytes(bytes, 5))
+  (conn, output) = conn.take_output()
+  answer = Frame.Ping{ack: true, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+
+  assert frames_in(output) == [answer]
+  assert conn.buffer == <<>>
+end
+
+test "a PING gets an answer with the same bytes"
+  ping = Frame.Ping{ack: false, data: <<"12345678">>}
+  (_, events, sent) = exchange(open_client(Settings{}), [ping])
+
+  assert events.empty?()
+  assert sent == [Frame.Ping{ack: true, data: <<"12345678">>}]
+end
+
+test "ping queues a PING, and its answer is a Pong event"
+  conn = open_server(Settings{}).ping()
+  (conn, output) = conn.take_output()
+  sent = frames_in(output)
+
+  assert sent == [Frame.Ping{ack: false, data: <<0, 0, 0, 0, 0, 0, 0, 0>>}]
+
+  answer = Frame.Ping{ack: true, data: <<0, 0, 0, 0, 0, 0, 0, 0>>}
+  (_, events, replies) = exchange(conn, [answer])
+
+  assert events == [Connection.Event.Pong]
+  assert replies.empty?()
+end
+
+test "a frame of an unknown type is ignored"
+  unknown = Frame.Unknown{flags: 0xff, kind: 0x42, payload: <<1, 2>>, stream: 9}
+  (conn, events, sent) = exchange(open_server(Settings{}), [unknown])
+
+  assert events.empty?()
+  assert sent.empty?()
+  assert not conn.closed
+end
+
+test "PUSH_PROMISE closes the connection"
+  push = Frame.PushPromise{payload: <<0, 0, 0, 2, 0x82>>, stream: 1}
+  (_, events, sent) = exchange(open_client(Settings{}), [push])
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+  assert sent == [goaway(ErrorCode.ProtocolError, 0)]
+end
+
+test "a frame larger than the frame size closes the connection"
+  unknown = Frame.Unknown{
+    flags: 0,
+    kind: 0x42,
+    payload: zeros(16385),
+    stream: 0,
+  }
+  (_, events, sent) = exchange(open_server(Settings{}), [unknown])
+
+  assert events == [Connection.Event.Closed(ErrorCode.FrameSizeError)]
+  assert sent == [goaway(ErrorCode.FrameSizeError, 0)]
+end
+
+test "a larger frame size applies when the peer acknowledges it"
+  settings = Settings{max_frame_size: 20000}
+  unknown = Frame.Unknown{
+    flags: 0,
+    kind: 0x42,
+    payload: zeros(20000),
+    stream: 0,
+  }
+  conn = Connection.new(Connection.Role.Client, settings)
+  (early, _) = conn.read(bytes_of([bare_settings()]))
+  (_, events) = early.read(bytes_of([unknown]))
+
+  assert events == [Connection.Event.Closed(ErrorCode.FrameSizeError)]
+
+  (_, events, _) = exchange(open_client(settings), [unknown])
+
+  assert events.empty?()
+end
+
+test "a setting that the protocol does not allow closes the connection"
+  push = Frame.Settings{ack: false, values: [(2, 2)]}
+  window = Frame.Settings{ack: false, values: [(4, 2147483648)]}
+  small = Frame.Settings{ack: false, values: [(5, 16383)]}
+  large = Frame.Settings{ack: false, values: [(5, 16777216)]}
+
+  (_, events, _) = exchange(open_server(Settings{}), [push])
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+
+  (_, events, _) = exchange(open_server(Settings{}), [window])
+  assert events == [Connection.Event.Closed(ErrorCode.FlowControlError)]
+
+  (_, events, _) = exchange(open_server(Settings{}), [small])
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+
+  (_, events, _) = exchange(open_server(Settings{}), [large])
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+end
+
+test "a server cannot turn server push on"
+  push = Frame.Settings{ack: false, values: [(2, 1)]}
+
+  (_, events, _) = exchange(open_client(Settings{}), [push])
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+
+  (_, events, sent) = exchange(open_server(Settings{}), [push])
+  assert events.empty?()
+  assert sent == [settings_ack()]
+end
+
+test "the settings of the peer take effect"
+  values = [(1, 100), (3, 5), (4, 1000), (5, 20000), (6, 9), (99, 1)]
+  frame = Frame.Settings{ack: false, values: values}
+  (conn, events, sent) = exchange(open_client(Settings{}), [frame])
+
+  assert events.empty?()
+  assert sent == [settings_ack()]
+  assert conn.encoder.table.max_size == 100
+  assert conn.peer_max_streams == Option.Some(5)
+  assert conn.peer_window == 1000
+  assert conn.peer_max_frame_size == 20000
+end
+
+test "the settings of this end take effect at the acknowledgment"
+  settings = Settings{header_table_size: 100, initial_window_size: 1000}
+  conn = Connection.new(Connection.Role.Server, settings)
+  (conn, _) = conn.read(PREFACE <> bytes_of([bare_settings()]))
+
+  assert not conn.acked
+  assert conn.decoder.max_table_size == 4096
+
+  (conn, _) = conn.read(bytes_of([settings_ack()]))
+
+  assert conn.acked
+  assert conn.decoder.max_table_size == 100
+end
+
+test "a WINDOW_UPDATE opens the window of the connection"
+  update = Frame.WindowUpdate{increment: 1000, stream: 0}
+  (conn, events, _) = exchange(open_server(Settings{}), [update])
+
+  assert events.empty?()
+  assert conn.send_window.size == 66535
+end
+
+test "a WINDOW_UPDATE of zero for the connection closes it"
+  update = Frame.WindowUpdate{increment: 0, stream: 0}
+  (_, events, _) = exchange(open_server(Settings{}), [update])
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+end
+
+test "a window past the largest size closes the connection"
+  update = Frame.WindowUpdate{increment: 2147483647, stream: 0}
+  (_, events, sent) = exchange(open_server(Settings{}), [update])
+
+  assert events == [Connection.Event.Closed(ErrorCode.FlowControlError)]
+  assert sent == [goaway(ErrorCode.FlowControlError, 0)]
+end
+
+test "shut_down with no open stream closes the connection at once"
+  conn = open_server(Settings{}).shut_down()
+  (conn, output) = conn.take_output()
+
+  assert frames_in(output) == [goaway(ErrorCode.NoError, 0)]
+  assert conn.closed
+
+  (conn, events) = conn.read(<<>>)
+
+  assert events == [Connection.Event.Closed(ErrorCode.NoError)]
+
+  (_, events) = conn.read(<<>>)
+
+  assert events.empty?()
+end
+
+test "shut_down a second time sends nothing"
+  (conn, _) = open_server(Settings{}).shut_down().take_output()
+  (_, output) = conn.shut_down().take_output()
+
+  assert output == <<>>
+end
+
+test "a GOAWAY with an error closes the connection"
+  frame = Frame.GoAway{
+    code: ErrorCode.InternalError,
+    debug: <<"broken">>,
+    last_stream: 0,
+  }
+  (conn, events, sent) = exchange(open_client(Settings{}), [frame])
+
+  assert events == [Connection.Event.Closed(ErrorCode.InternalError)]
+  assert sent.empty?()
+  assert conn.closed
+end
+
+test "a GOAWAY with no error and no open stream closes the connection"
+  (conn, events, _) = exchange(
+    open_client(Settings{}),
+    [goaway(ErrorCode.NoError, 0)],
+  )
+
+  assert events == [Connection.Event.Closed(ErrorCode.NoError)]
+  assert conn.closed
+end
+
+test "a closed connection reads no bytes and sends nothing"
+  conn = open_server(Settings{}).shut_down()
+  (conn, _) = conn.take_output()
+  (conn, _) = conn.read(<<>>)
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  (conn, events, sent) = exchange(conn, [ping])
+  (_, output) = conn.ping().take_output()
+
+  assert events.empty?()
+  assert sent.empty?()
+  assert output == <<>>
+end
+
+test "frames after a connection error are not read"
+  bad = Frame.WindowUpdate{increment: 0, stream: 0}
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  (_, events, sent) = exchange(open_server(Settings{}), [bad, ping])
+
+  assert events == [Connection.Event.Closed(ErrorCode.ProtocolError)]
+  assert sent == [goaway(ErrorCode.ProtocolError, 0)]
+end
+
+test "a GOAWAY for an error names the last stream that was accepted"
+  frames = [
+    head_frame(1, get_fields(), true),
+    head_frame(3, get_fields(), true),
+    Frame.WindowUpdate{increment: 0, stream: 0}
+  ]
+  (_, _, sent) = exchange(open_server(Settings{}), frames)
+
+  assert sent == [goaway(ErrorCode.ProtocolError, 3)]
+end
+
+test "a client can send a request before the settings of the server arrive"
+  conn = Connection.new(Connection.Role.Client, Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, stream) = try Test.require(conn.request(request))
+
+  assert stream == StreamID{value: 1}
+  assert conn.open_streams() == 1
+end
+
+test "request fails on a closed connection"
+  (conn, _, _) = exchange(
+    open_client(Settings{}),
+    [goaway(ErrorCode.InternalError, 0)],
+  )
+  request = test_request(Method.Get, "/", <<>>)
+
+  assert conn.request(request).err() == Option.Some(Error.Closed)
+end
+
+test "request fails after shut_down"
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, _) = try Test.require(open_client(Settings{}).request(request))
+  conn = conn.shut_down()
+
+  assert conn.request(request).err() == Option.Some(Error.GoingAway)
+end
+
+test "request fails at the stream limit of the server"
+  limit = Frame.Settings{ack: false, values: [(3, 1)]}
+  (conn, _, _) = exchange(open_client(Settings{}), [limit])
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, _) = try Test.require(conn.request(request))
+
+  assert conn.request(request).err() == Option.Some(Error.TooManyStreams)
+
+  frames = [head_frame(1, [(":status", "204")], true)]
+  (conn, _, _) = exchange(conn, frames)
+
+  assert conn.request(request).ok?()
+end
+
+test "request fails when no stream identifier is left"
+  conn = open_client(Settings{})
+  conn.next_stream = 2147483647
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, stream) = try Test.require(conn.request(request))
+
+  assert stream == StreamID{value: 2147483647}
+  assert conn.request(request).err() == Option.Some(Error.StreamsExhausted)
+end
+
+test "request fails for a URI with no scheme or no host"
+  request = test_request(Method.Get, "/", <<>>)
+  request.uri = URI.parse("/path").unwrap()
+  conn = open_client(Settings{})
+  no_scheme = Error.InvalidRequest("the request URI has no scheme")
+
+  assert conn.request(request).err() == Option.Some(no_scheme)
+  assert conn.open_streams() == 0
+end
+
+test "respond fails for a stream that is not open"
+  conn = open_server(Settings{})
+  response = test_response(200, <<>>)
+  result = conn.respond(StreamID{value: 1}, response)
+
+  assert result.err() == Option.Some(Error.StreamClosed)
+end
+
+test "respond fails for a stream that has a response"
+  small = Frame.Settings{ack: false, values: [(4, 1)]}
+  frames = [small, head_frame(1, get_fields(), true)]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  response = test_response(200, <<"hello">>)
+  conn = try Test.require(conn.respond(StreamID{value: 1}, response))
+  result = conn.respond(StreamID{value: 1}, response)
+
+  assert conn.open_streams() == 1
+  assert result.err() == Option.Some(Error.StreamClosed)
+end
+
+test "respond fails on a closed connection"
+  frames = [
+    head_frame(1, get_fields(), true),
+    Frame.WindowUpdate{increment: 0, stream: 0}
+  ]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  result = conn.respond(StreamID{value: 1}, test_response(200, <<>>))
+
+  assert result.err() == Option.Some(Error.Closed)
+end
+
+test "reset cancels a stream with no event"
+  frames = [head_frame(1, post_fields(), false)]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  conn = conn.reset(StreamID{value: 1}, ErrorCode.Cancel)
+  (conn, output) = conn.take_output()
+  cancel = Frame.ResetStream{code: ErrorCode.Cancel, stream: 1}
+
+  assert frames_in(output) == [cancel]
+  assert conn.open_streams() == 0
+
+  (conn, events, _) = exchange(conn, [data_frame(1, <<"late">>, true)])
+  result = conn.respond(StreamID{value: 1}, test_response(200, <<>>))
+
+  assert events.empty?()
+  assert result.err() == Option.Some(Error.StreamClosed)
+end
+
+test "reset of a stream that is not open sends nothing"
+  conn = open_server(Settings{}).reset(StreamID{value: 1}, ErrorCode.Cancel)
+  (_, output) = conn.take_output()
+
+  assert output == <<>>
+end
+
+test "a server that shut down refuses new requests and ends its streams"
+  frames = [head_frame(1, get_fields(), true)]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  conn = conn.shut_down()
+  (conn, output) = conn.take_output()
+
+  assert frames_in(output) == [goaway(ErrorCode.NoError, 1)]
+  assert not conn.closed
+
+  (conn, events, sent) = exchange(conn, [head_frame(3, get_fields(), true)])
+  refused = Frame.ResetStream{code: ErrorCode.RefusedStream, stream: 3}
+
+  assert events.empty?()
+  assert sent == [refused]
+
+  response = test_response(200, <<>>)
+  conn = try Test.require(conn.respond(StreamID{value: 1}, response))
+
+  assert conn.closed
+
+  (_, events) = conn.read(<<>>)
+
+  assert events == [Connection.Event.Closed(ErrorCode.NoError)]
+end
+
+test "each frame that the peer makes the connection send counts as a reply"
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  frames = [ping, bare_settings(), Frame.Priority{payload: <<>>, stream: 1}]
+  (conn, _) = open_server(Settings{}).read(bytes_of(frames))
+
+  assert conn.replies == 3
+
+  (conn, _) = conn.take_output()
+
+  assert conn.replies == 0
+end
+
+test "too many replies that wait for take_output close the connection"
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  conn = open_server(Settings{})
+  conn.replies = MAX_QUEUED_REPLIES - 1
+  (conn, events) = conn.read(bytes_of([ping]))
+
+  assert events.empty?()
+  assert not conn.closed
+
+  (conn, events) = conn.read(bytes_of([ping]))
+  (_, output) = conn.take_output()
+  last = frames_in(output).last()
+
+  assert events == [Connection.Event.Closed(ErrorCode.EnhanceYourCalm)]
+  assert last == Option.Some(goaway(ErrorCode.EnhanceYourCalm, 0))
+end
+
+test "replies that the owner takes do not close the connection"
+  ping = Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  conn = open_server(Settings{})
+  conn.replies = MAX_QUEUED_REPLIES
+  (conn, _) = conn.take_output()
+  (conn, events, sent) = exchange(conn, [ping, ping])
+
+  assert events.empty?()
+  assert sent.length() == 2
+  assert not conn.closed
+end
+
+test "a client that shut down closes when its last response ends"
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, _) = try Test.require(open_client(Settings{}).request(request))
+  conn = conn.shut_down()
+  frames = [head_frame(1, [(":status", "204")], true)]
+  (conn, events, _) = exchange(conn, frames)
+
+  assert events.length() == 3
+  assert events.last() ==
+    Option.Some(Connection.Event.Closed(ErrorCode.NoError))
+  assert conn.closed
+end

@@ -1,0 +1,111 @@
+# An encoder with the dynamic table of the RFC 7541 response examples.
+priv fn small_encoder -> HPACK.Encoder
+  HPACK.Encoder{table: HPACK.Table.new(256)}
+end
+
+test "three requests encode to the bytes of the RFC 7541 examples"
+  encoder = HPACK.Encoder{}
+
+  (encoder, block) = encoder.encode(first_request())
+  assert block == hex("828684418cf1e3c2e5f23a6ba0ab90f4ff")
+  assert encoder.table.size == 57
+
+  (encoder, block) = encoder.encode(second_request())
+  assert block == hex("828684be5886a8eb10649cbf")
+  assert encoder.table.size == 110
+
+  (encoder, block) = encoder.encode(third_request())
+  assert block == hex("828785bf408825a849e95ba97d7f8925a849e95bb8e8b4bf")
+  assert encoder.table.size == 164
+end
+
+# The second block differs from the RFC 7541 example in one string.
+# The example gives "307" a Huffman code of the same size as the
+# text. The encoder uses the code only when it is shorter.
+test "two responses encode with a small dynamic table"
+  encoder = small_encoder()
+
+  expected = hex(
+    "488264025885aec3771a4b6196d07abe941054d444a8200595040b8166e082" <>
+      "a62d1bff6e919d29ad171863c78f0b97c8e9ae82ae43d3",
+  )
+
+  (encoder, block) = encoder.encode(first_response())
+  assert block == expected
+  assert encoder.table.size == 222
+
+  (encoder, block) = encoder.encode(second_response())
+  assert block == hex("4803333037c1c0bf")
+  assert encoder.table.size == 222
+end
+
+test "a decoder reads what the encoder writes"
+  decoder = small_decoder()
+  encoder = small_encoder()
+
+  (encoder, block) = encoder.encode(first_response())
+  (decoder, fields) = try Test.require(decoder.decode(block, 65536))
+  assert fields == Option.Some(first_response())
+
+  (encoder, block) = encoder.encode(second_response())
+  (decoder, fields) = try Test.require(decoder.decode(block, 65536))
+  assert fields == Option.Some(second_response())
+
+  (encoder, block) = encoder.encode(third_response())
+  (decoder, fields) = try Test.require(decoder.decode(block, 65536))
+  assert fields == Option.Some(third_response())
+  assert decoder.table == encoder.table
+end
+
+test "a sensitive field is never indexed"
+  fields = hpack_fields([("authorization", "secret"), ("cookie", "a=b")])
+  (encoder, block) = HPACK.Encoder{}.encode(fields)
+  decoded = try Test.require(HPACK.Decoder{}.decode(block, 65536))
+  (decoder, read) = decoded
+
+  assert block.at(0) == Option.Some(0x1f)
+  assert encoder.table.entries.empty?()
+  assert decoder.table.entries.empty?()
+  assert read == Option.Some(fields)
+end
+
+test "a field that is larger than the table is not indexed"
+  fields = hpack_fields([("custom-key", "a value that does not fit")])
+  (encoder, block) = HPACK.Encoder{table: HPACK.Table.new(40)}.encode(fields)
+
+  assert block.at(0) == Option.Some(0)
+  assert encoder.table.entries.empty?()
+end
+
+test "a new table size goes at the start of the next block"
+  encoder = HPACK.Encoder{}.set_max_table_size(256)
+  (encoder, block) = encoder.encode(hpack_fields([(":method", "GET")]))
+
+  assert block == hex("3fe10182")
+  assert encoder.table.max_size == 256
+
+  (_, block) = encoder.encode(hpack_fields([(":method", "GET")]))
+  assert block == hex("82")
+end
+
+test "two changes give the smallest size and then the last size"
+  encoder = HPACK.Encoder{}.set_max_table_size(0).set_max_table_size(4096)
+  (_, block) = encoder.encode(hpack_fields([(":method", "GET")]))
+
+  assert block == hex("203fe11f82")
+end
+
+test "the encoder does not use a table larger than 4096 bytes"
+  encoder = HPACK.Encoder{}.set_max_table_size(65536)
+  (encoder, block) = encoder.encode(hpack_fields([(":method", "GET")]))
+
+  assert block == hex("82")
+  assert encoder.table.max_size == 4096
+end
+
+test "a smaller table drops entries at once"
+  (encoder, _) = HPACK.Encoder{}.encode(first_request())
+  encoder = encoder.set_max_table_size(0)
+
+  assert encoder.table.entries.empty?()
+end

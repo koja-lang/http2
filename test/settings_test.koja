@@ -1,0 +1,9 @@
+test "the defaults are the first values of the design"
+  settings = Settings{}
+
+  assert settings.header_table_size == 4096
+  assert settings.initial_window_size == 65535
+  assert settings.max_concurrent_streams == 100
+  assert settings.max_frame_size == 16384
+  assert settings.max_header_list_size == 16384
+end

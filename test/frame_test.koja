@@ -1,0 +1,254 @@
+priv const FRAME_TEST_MAX_SIZE: Int = 16384
+
+# Checks that a frame encodes to bytes that decode to the same frame.
+priv fn assert_round_trip(frame: Frame) ! Test.Failure
+  bytes = frame.encode()
+  decoded = Frame.decode(bytes, 0, FRAME_TEST_MAX_SIZE)
+
+  assert decoded == Result.Ok(Option.Some((frame, bytes.byte_size())))
+end
+
+# Decodes one frame with any type, flags, stream, and payload.
+priv fn decode_raw(kind: Int, flags: Int, stream: Int, payload: Binary)
+  -> Result<Option<(Frame, Int)>, ErrorCode>
+
+  bytes = Frame.Unknown{
+    flags: flags,
+    kind: kind,
+    payload: payload,
+    stream: stream,
+  }.encode()
+  Frame.decode(bytes, 0, FRAME_TEST_MAX_SIZE)
+end
+
+# What `Frame.decode` returns for a connection error.
+priv fn frame_error(code: ErrorCode) -> Result<Option<(Frame, Int)>, ErrorCode>
+  Result.Err(code)
+end
+
+# What `Frame.decode` returns for a buffer that needs more bytes.
+priv fn no_frame -> Result<Option<(Frame, Int)>, ErrorCode>
+  none: Option<(Frame, Int)> = Option.None
+  Result.Ok(none)
+end
+
+test "a frame starts with a nine-byte header"
+  frame = Frame.Data{data: <<1, 2, 3>>, end_stream: true, size: 3, stream: 5}
+
+  assert frame.encode() == <<0, 0, 3, 0, 1, 0, 0, 0, 5, 1, 2, 3>>
+end
+
+test "CONTINUATION goes to bytes and back"
+  try assert_round_trip(
+    Frame.Continuation{block: <<1, 2>>, end_headers: false, stream: 3},
+  )
+  try assert_round_trip(
+    Frame.Continuation{block: <<>>, end_headers: true, stream: 3},
+  )
+end
+
+test "DATA goes to bytes and back"
+  try assert_round_trip(
+    Frame.Data{data: <<>>, end_stream: true, size: 0, stream: 1},
+  )
+  try assert_round_trip(
+    Frame.Data{data: <<9, 8, 7>>, end_stream: false, size: 3, stream: 7},
+  )
+end
+
+test "GOAWAY goes to bytes and back"
+  try assert_round_trip(
+    Frame.GoAway{code: ErrorCode.NoError, debug: <<>>, last_stream: 0},
+  )
+  try assert_round_trip(
+    Frame.GoAway{
+      code: ErrorCode.EnhanceYourCalm,
+      debug: <<"slow down">>,
+      last_stream: 41,
+    },
+  )
+end
+
+test "HEADERS goes to bytes and back"
+  try assert_round_trip(
+    Frame.Headers{
+      block: <<0x82>>,
+      end_headers: true,
+      end_stream: true,
+      stream: 1,
+    },
+  )
+  try assert_round_trip(
+    Frame.Headers{
+      block: <<0x82, 0x86>>,
+      end_headers: false,
+      end_stream: false,
+      stream: 9,
+    },
+  )
+end
+
+test "PING goes to bytes and back"
+  try assert_round_trip(
+    Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>},
+  )
+  try assert_round_trip(Frame.Ping{ack: true, data: <<0::64>>})
+end
+
+test "PRIORITY goes to bytes and back"
+  try assert_round_trip(Frame.Priority{payload: <<0, 0, 0, 3, 15>>, stream: 5})
+end
+
+test "PUSH_PROMISE goes to bytes and back"
+  try assert_round_trip(
+    Frame.PushPromise{payload: <<0, 0, 0, 2, 0x82>>, stream: 1},
+  )
+end
+
+test "RST_STREAM goes to bytes and back"
+  try assert_round_trip(Frame.ResetStream{code: ErrorCode.Cancel, stream: 3})
+  try assert_round_trip(
+    Frame.ResetStream{code: ErrorCode.Unknown(99), stream: 3},
+  )
+end
+
+test "SETTINGS goes to bytes and back"
+  try assert_round_trip(Frame.Settings{ack: true, values: []})
+  try assert_round_trip(
+    Frame.Settings{ack: false, values: [(4, 65535), (3, 100), (4, 1)]},
+  )
+end
+
+test "WINDOW_UPDATE goes to bytes and back"
+  try assert_round_trip(Frame.WindowUpdate{increment: 1, stream: 0})
+  try assert_round_trip(Frame.WindowUpdate{increment: 2147483647, stream: 11})
+end
+
+test "a frame of another type decodes as Unknown"
+  frame = Frame.Unknown{flags: 0xff, kind: 0x40, payload: <<1, 2>>, stream: 0}
+
+  try assert_round_trip(frame)
+end
+
+test "a buffer with part of a header is not a frame"
+  assert Frame.decode(<<>>, 0, FRAME_TEST_MAX_SIZE) == no_frame()
+  assert Frame.decode(<<0, 0, 0, 4, 1, 0, 0, 0>>, 0, FRAME_TEST_MAX_SIZE) ==
+    no_frame()
+end
+
+test "a buffer with part of a payload is not a frame"
+  bytes = Frame.Ping{ack: false, data: <<0::64>>}.encode()
+  short = slice_bytes(bytes, 0, bytes.byte_size() - 1)
+
+  assert Frame.decode(short, 0, FRAME_TEST_MAX_SIZE) == no_frame()
+end
+
+test "decode reads the frame at a position"
+  first = Frame.Settings{ack: true, values: []}
+  second = Frame.WindowUpdate{increment: 10, stream: 3}
+  bytes = first.encode() <> second.encode()
+
+  assert Frame.decode(bytes, 0, FRAME_TEST_MAX_SIZE) ==
+    Result.Ok(Option.Some((first, 9)))
+  assert Frame.decode(bytes, 9, FRAME_TEST_MAX_SIZE) ==
+    Result.Ok(Option.Some((second, 22)))
+  assert Frame.decode(bytes, 22, FRAME_TEST_MAX_SIZE) == no_frame()
+end
+
+test "a frame larger than the limit fails before its payload arrives"
+  header = <<16385::24, 0, 0, 1::32>>
+
+  assert Frame.decode(header, 0, 16384) == frame_error(ErrorCode.FrameSizeError)
+  assert Frame.decode(header, 0, 16385) == no_frame()
+end
+
+test "the reserved bit of a stream number is ignored"
+  bytes = <<4::24, 8, 0, 1::1, 7::31, 1::1, 5::31>>
+
+  assert Frame.decode(bytes, 0, FRAME_TEST_MAX_SIZE) ==
+    Result.Ok(Option.Some((Frame.WindowUpdate{increment: 5, stream: 7}, 13)))
+end
+
+test "padded DATA loses its padding and keeps its flow control size"
+  decoded = decode_raw(KIND_DATA, FLAG_PADDED, 1, <<2, 7, 8, 9, 0, 0>>)
+  frame = Frame.Data{data: <<7, 8, 9>>, end_stream: false, size: 6, stream: 1}
+
+  assert decoded == Result.Ok(Option.Some((frame, 15)))
+end
+
+test "padding that fills the whole payload leaves no data"
+  decoded = decode_raw(KIND_DATA, FLAG_PADDED, 1, <<2, 0, 0>>)
+  frame = Frame.Data{data: <<>>, end_stream: false, size: 3, stream: 1}
+
+  assert decoded == Result.Ok(Option.Some((frame, 12)))
+end
+
+test "padding longer than the payload is a protocol error"
+  error = frame_error(ErrorCode.ProtocolError)
+
+  assert decode_raw(KIND_DATA, FLAG_PADDED, 1, <<3, 0, 0>>) == error
+  assert decode_raw(KIND_HEADERS, FLAG_PADDED, 1, <<1>>) == error
+end
+
+test "a padded frame with no payload is a frame size error"
+  error = frame_error(ErrorCode.FrameSizeError)
+
+  assert decode_raw(KIND_DATA, FLAG_PADDED, 1, <<>>) == error
+end
+
+test "HEADERS drops its padding and its priority fields"
+  flags = FLAG_PADDED.bor(FLAG_PRIORITY).bor(FLAG_END_HEADERS)
+  payload = <<1, 0, 0, 0, 3, 200, 0x82, 0x86, 0>>
+  frame = Frame.Headers{
+    block: <<0x82, 0x86>>,
+    end_headers: true,
+    end_stream: false,
+    stream: 5,
+  }
+
+  assert decode_raw(KIND_HEADERS, flags, 5, payload) ==
+    Result.Ok(Option.Some((frame, 18)))
+end
+
+test "HEADERS with priority fields that are too short is a frame size error"
+  error = frame_error(ErrorCode.FrameSizeError)
+
+  assert decode_raw(KIND_HEADERS, FLAG_PRIORITY, 1, <<0, 0, 0, 3>>) == error
+end
+
+test "a stream frame on stream zero is a protocol error"
+  error = frame_error(ErrorCode.ProtocolError)
+
+  assert decode_raw(KIND_CONTINUATION, 0, 0, <<>>) == error
+  assert decode_raw(KIND_DATA, 0, 0, <<>>) == error
+  assert decode_raw(KIND_HEADERS, 0, 0, <<>>) == error
+  assert decode_raw(KIND_PRIORITY, 0, 0, <<0, 0, 0, 0, 0>>) == error
+  assert decode_raw(KIND_PUSH_PROMISE, 0, 0, <<0, 0, 0, 2>>) == error
+  assert decode_raw(KIND_RESET_STREAM, 0, 0, <<0, 0, 0, 0>>) == error
+end
+
+test "a connection frame on a stream is a protocol error"
+  error = frame_error(ErrorCode.ProtocolError)
+
+  assert decode_raw(KIND_GOAWAY, 0, 1, <<0::64>>) == error
+  assert decode_raw(KIND_PING, 0, 1, <<0::64>>) == error
+  assert decode_raw(KIND_SETTINGS, 0, 1, <<>>) == error
+end
+
+test "a payload of the wrong size is a frame size error"
+  error = frame_error(ErrorCode.FrameSizeError)
+
+  assert decode_raw(KIND_GOAWAY, 0, 0, <<0, 0, 0, 0, 0, 0, 0>>) == error
+  assert decode_raw(KIND_PING, 0, 0, <<0, 0, 0, 0, 0, 0, 0>>) == error
+  assert decode_raw(KIND_RESET_STREAM, 0, 1, <<0, 0, 0>>) == error
+  assert decode_raw(KIND_SETTINGS, 0, 0, <<0, 4, 0, 0, 0>>) == error
+  assert decode_raw(KIND_SETTINGS, FLAG_ACK, 0, <<0, 4, 0, 0, 0, 1>>) == error
+  assert decode_raw(KIND_WINDOW_UPDATE, 0, 1, <<0, 0, 0>>) == error
+end
+
+test "PRIORITY keeps a payload of any size for the connection to check"
+  decoded = decode_raw(KIND_PRIORITY, 0, 3, <<0, 0, 0, 0>>)
+  frame = Frame.Priority{payload: <<0, 0, 0, 0>>, stream: 3}
+
+  assert decoded == Result.Ok(Option.Some((frame, 13)))
+end

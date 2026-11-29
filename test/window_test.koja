@@ -1,0 +1,39 @@
+test "a window starts at 65535 bytes"
+  assert Window{}.size == 65535
+  assert Window{}.available() == 65535
+end
+
+test "consume takes bytes out of the window"
+  window = Window{}.consume(65000)
+
+  assert window.size == 535
+  assert window.covers?(535)
+  assert not window.covers?(536)
+end
+
+test "increase opens the window"
+  window = Window{size: 10}.increase(90)
+
+  assert window == Result.Ok(Window{size: 100})
+end
+
+test "increase can open the window to the largest size"
+  window = Window{size: 1}.increase(2147483646)
+
+  assert window == Result.Ok(Window{size: 2147483647})
+end
+
+test "increase past the largest size fails"
+  window = Window{size: 2}.increase(2147483646)
+
+  assert window == Result.Err(ErrorCode.FlowControlError)
+end
+
+test "a smaller initial window can make the size negative"
+  window = try Test.require(Window{size: 100}.increase(-1000))
+
+  assert window.size == -900
+  assert window.available() == 0
+  assert not window.covers?(1)
+  assert window.covers?(0)
+end

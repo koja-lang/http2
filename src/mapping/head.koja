@@ -1,0 +1,58 @@
+alias HTTP.Headers
+
+# The header fields of one message, sorted into the pseudo headers and
+# the headers that a `Request` or a `Response` carries.
+priv struct Mapping.Head
+  authority: Option<String> = Option.None
+  headers: Headers
+  method: Option<String> = Option.None
+  path: Option<String> = Option.None
+  scheme: Option<String> = Option.None
+  status: Option<String> = Option.None
+
+  # Tells if the head has a pseudo header that only a request can
+  # have.
+  fn request?(self) -> Bool
+    self.authority.some?() or self.method.some?() or self.path.some?()
+      or self.scheme.some?()
+  end
+
+  # Records one pseudo header. Fails for a name that RFC 9113 does not
+  # define, and for a name that the head already has.
+  fn with_pseudo(self, name: String, value: String)
+    -> Mapping.Head ! Mapping.Rejection
+
+    match name
+      ":authority" ->
+        try Mapping.Head.require_new(self.authority)
+        self.authority = Option.Some(value)
+
+      ":method" ->
+        try Mapping.Head.require_new(self.method)
+        self.method = Option.Some(value)
+
+      ":path" ->
+        try Mapping.Head.require_new(self.path)
+        self.path = Option.Some(value)
+
+      ":scheme" ->
+        try Mapping.Head.require_new(self.scheme)
+        self.scheme = Option.Some(value)
+
+      ":status" ->
+        try Mapping.Head.require_new(self.status)
+        self.status = Option.Some(value)
+
+      _ ->
+        fail Mapping.Rejection.Malformed
+    end
+
+    self
+  end
+
+  priv fn require_new(current: Option<String>) ! Mapping.Rejection
+    if current.some?()
+      fail Mapping.Rejection.Malformed
+    end
+  end
+end

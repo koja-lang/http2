@@ -1,0 +1,56 @@
+# The flow control window that every connection and every stream
+# starts with, from RFC 9113 section 6.9.2.
+priv const DEFAULT_WINDOW: Int = 65535
+
+# The largest flow control window, which is 2^31 - 1.
+priv const MAX_WINDOW: Int = 2147483647
+
+# The flow control arithmetic of RFC 9113 section 5.2, for one
+# direction of a connection or of a stream. `size` is the number of
+# bytes that the receiver still accepts. A change to the initial
+# window size can make it negative.
+#
+# Public only because a connection and a stream each hold windows.
+# Not for callers to use.
+@doc false
+struct Window
+  size: Int = 65535
+
+  # Returns the number of bytes that a sender can send now.
+  fn available(self) -> Int
+    self.size > 0 ? self.size : 0
+  end
+
+  # Takes bytes out of the window.
+  fn consume(self, count: Int) -> Window
+    self.size -= count
+    self
+  end
+
+  # Tells if the window has room for `count` bytes. Every window has
+  # room for no bytes.
+  fn covers?(self, count: Int) -> Bool
+    count <= self.available()
+  end
+
+  # Adds to the window. The amount is the increment of a WINDOW_UPDATE
+  # frame, or the difference between two initial window sizes, which
+  # can be negative. Fails with `FlowControlError` when the window
+  # passes the largest size.
+  fn increase(self, amount: Int) -> Window ! ErrorCode
+    if self.size + amount > MAX_WINDOW
+      fail ErrorCode.FlowControlError
+    end
+
+    self.size += amount
+    self
+  end
+
+  # Puts bytes back into the window of a receiver. The amount is the
+  # credit that a WINDOW_UPDATE frame returns, or the difference
+  # between two initial window sizes, which can be negative.
+  fn restore(self, amount: Int) -> Window
+    self.size += amount
+    self
+  end
+end

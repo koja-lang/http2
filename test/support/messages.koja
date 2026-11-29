@@ -1,0 +1,71 @@
+alias HTTP.Headers
+alias HTTP.Method
+alias HTTP.Request
+alias HTTP.Response
+alias HTTP.Status
+alias HTTP.Version
+
+# A DATA frame with no padding.
+priv fn data_frame(stream: Int, data: Binary, end_stream: Bool) -> Frame
+  Frame.Data{
+    data: data,
+    end_stream: end_stream,
+    size: data.byte_size(),
+    stream: stream,
+  }
+end
+
+# The pseudo headers of `GET https://example.com/`.
+priv fn get_fields -> List<(String, String)>
+  [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com")
+  ]
+end
+
+# A HEADERS frame that holds a whole header block.
+priv fn head_frame(stream: Int, pairs: List<(String, String)>, end_stream: Bool)
+  -> Frame
+
+  Frame.Headers{
+    block: block_of(pairs),
+    end_headers: true,
+    end_stream: end_stream,
+    stream: stream,
+  }
+end
+
+# The pseudo headers of `POST https://example.com/upload`.
+priv fn post_fields -> List<(String, String)>
+  [
+    (":method", "POST"),
+    (":scheme", "https"),
+    (":path", "/upload"),
+    (":authority", "example.com")
+  ]
+end
+
+# A request to `https://example.com`, as a connection reports it and
+# as a client sends it.
+priv fn test_request(method: Method, target: String, body: Binary) -> Request
+  Request{
+    body: body,
+    headers: Headers.new(),
+    method: method,
+    uri: URI.parse("https://example.com" <> target).unwrap(),
+    version: Version.HTTP2,
+  }
+end
+
+# A response with no headers, as a connection reports it and as a
+# server sends it.
+priv fn test_response(code: Int, body: Binary) -> Response
+  Response{
+    body: body,
+    headers: Headers.new(),
+    status: Status.new(code),
+    version: Version.HTTP2,
+  }
+end

@@ -1,0 +1,51 @@
+test "a new stream is open with the given windows"
+  stream = Stream.new(1000, 2000)
+
+  assert stream.state == Stream.State.Open
+  assert stream.receive_window.size == 1000
+  assert stream.send_window.size == 2000
+  assert stream.pending == <<>>
+end
+
+test "a stream closes when both sides end"
+  stream = Stream.new(1000, 1000).end_local()
+
+  assert stream.state == Stream.State.HalfClosedLocal
+  assert stream.end_remote().state.closed?()
+end
+
+test "accept counts a frame against the window and the body"
+  stream = Stream.new(1000, 1000).accept(110, 100)
+
+  assert stream.credit == 110
+  assert stream.receive_window.size == 890
+  assert stream.received == 100
+end
+
+test "take_credit gives the bytes back to the window"
+  (stream, credit) = Stream.new(1000, 1000).accept(110, 100).take_credit()
+
+  assert credit == 110
+  assert stream.credit == 0
+  assert stream.receive_window.size == 1000
+  assert stream.received == 100
+end
+
+test "a body with no declared length is always complete"
+  stream = Stream.new(1000, 1000).accept(10, 10)
+
+  assert stream.complete?()
+  assert not stream.overrun?()
+end
+
+test "a body must match its declared length"
+  stream = Stream.new(1000, 1000)
+  stream.declared = Option.Some(10)
+
+  assert not stream.complete?()
+  assert not stream.accept(4, 4).complete?()
+  assert stream.accept(10, 10).complete?()
+  assert not stream.accept(10, 10).overrun?()
+  assert stream.accept(11, 11).overrun?()
+  assert not stream.accept(11, 11).complete?()
+end

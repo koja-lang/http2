@@ -1,0 +1,137 @@
+# The largest dynamic table that the encoder uses, whatever the peer
+# allows.
+priv const ENCODER_MAX_TABLE_SIZE: Int = 4096
+
+# The names of the fields whose values the encoder keeps out of every
+# table. A value in a table lets an attacker test guesses against the
+# size of the compressed block.
+priv const SENSITIVE_NAMES: List<Binary> = [
+  <<"authorization">>,
+  <<"cookie">>,
+  <<"proxy-authorization">>,
+  <<"set-cookie">>
+]
+
+@doc """
+Encodes the header blocks that an endpoint sends, as RFC 7541 defines
+them. One encoder serves one connection, because each block can
+change the dynamic table that the next block uses.
+
+```
+encoder = HPACK.Encoder{}
+fields = [HPACK.Field{name: <<":method">>, value: <<"GET">>}]
+(encoder, block) = encoder.encode(fields)
+```
+
+The encoder writes a string with the Huffman code when that is
+shorter. It keeps the values of `authorization`, `cookie`,
+`proxy-authorization`, and `set-cookie` out of every table.
+
+A connection has its own encoder. Use this type to write header
+blocks with no connection.
+"""
+struct HPACK.Encoder
+  # The dynamic table. Not for callers to use.
+  table: HPACK.Table = HPACK.Table{}
+  # The table sizes that the next block must tell the peer about, in
+  # the order to send them. Not for callers to use.
+  updates: List<Int> = []
+
+  @doc """
+  Encodes one header block from a list of fields. Returns the encoder
+  with its new table, and the block.
+  """
+  fn encode(self, fields: List<HPACK.Field>) -> (HPACK.Encoder, Binary)
+    block = <<>>
+
+    for table_size in self.updates
+      block = block <> HPACK.encode_integer(table_size, 5, 0x20)
+    end
+
+    self.updates = []
+
+    for field in fields
+      found = self.table.find(field)
+      block = block <> self.encode_field(field, found)
+
+      if self.index?(field, found)
+        self.table = self.table.add(field)
+      end
+    end
+
+    (self, block)
+  end
+
+  @doc """
+  Applies the `header_table_size` setting of the peer. The encoder
+  uses a table of 4096 bytes at most, whatever the peer allows.
+
+  The next block tells the peer about the new size of the table. When
+  the size changed more than one time since the last block, the block
+  gives the smallest size and then the last size.
+  """
+  fn set_max_table_size(self, max_table_size: Int) -> HPACK.Encoder
+    table_size = max_table_size < ENCODER_MAX_TABLE_SIZE
+      ? max_table_size
+      : ENCODER_MAX_TABLE_SIZE
+
+    if self.updates.empty?() and table_size == self.table.max_size
+      return self
+    end
+
+    smallest = self.updates.first().or(table_size)
+    self.table = self.table.resize(table_size)
+    self.updates = smallest < table_size ? [smallest, table_size] : [table_size]
+    self
+  end
+
+  priv fn encode_field(self, field: HPACK.Field, found: HPACK.Match) -> Binary
+    match found
+      HPACK.Match.Exact(index) -> HPACK.encode_integer(index, 7, 0x80)
+      HPACK.Match.Name(index) -> self.encode_literal(field, found, index)
+      HPACK.Match.None -> self.encode_literal(field, found, 0)
+    end
+  end
+
+  # Writes a literal field. `name_index` is the index of an entry
+  # with the same name, or 0 when the name goes on the wire.
+  priv fn encode_literal(
+    self,
+    field: HPACK.Field,
+    found: HPACK.Match,
+    name_index: Int,
+  ) -> Binary
+
+    head =
+      cond
+        self.index?(field, found) ->
+          HPACK.encode_integer(name_index, 6, 0x40)
+
+        HPACK.Encoder.sensitive?(field) ->
+          HPACK.encode_integer(name_index, 4, 0x10)
+
+        else ->
+          HPACK.encode_integer(name_index, 4, 0)
+      end
+
+    name = name_index == 0 ? HPACK.encode_string(field.name) : <<>>
+    head <> name <> HPACK.encode_string(field.value)
+  end
+
+  # Tells if the encoder adds the field to the dynamic table. A field
+  # that is in a table, is sensitive, or does not fit stays out.
+  priv fn index?(self, field: HPACK.Field, found: HPACK.Match) -> Bool
+    match found
+      HPACK.Match.Exact(_) ->
+        false
+
+      _ ->
+        field.size() <= self.table.max_size
+          and not HPACK.Encoder.sensitive?(field)
+    end
+  end
+
+  priv fn sensitive?(field: HPACK.Field) -> Bool
+    SENSITIVE_NAMES.any?(name -> name == field.name)
+  end
+end

@@ -1,0 +1,10 @@
+# The end of a connection that a `Connection` is. A client opens
+# streams with requests, and a server answers them.
+#
+# Public only because `Connection` holds a role. Not for callers to
+# use.
+@doc false
+enum Connection.Role
+  Client
+  Server
+end

@@ -1,0 +1,4 @@
+test "the preface is the 24 bytes of RFC 9113 section 3.4"
+  assert PREFACE.byte_size() == 24
+  assert PREFACE.to_string() == Result.Ok("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+end

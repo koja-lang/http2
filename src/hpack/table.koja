@@ -1,0 +1,125 @@
+# The index space of one direction of a connection, as RFC 7541
+# section 2.3 defines it. Index 1 to index 61 are the static table.
+# The dynamic table follows, with its newest entry at index 62.
+#
+# `entries` holds the dynamic table with its oldest entry first.
+# `size` is the sum of the sizes of the entries, and it is never
+# larger than `max_size`.
+#
+# Public only because a decoder and an encoder each hold one. Not for
+# callers to use.
+@doc false
+struct HPACK.Table
+  entries: List<HPACK.Field> = []
+  max_size: Int = 4096
+  size: Int = 0
+
+  # Adds a field as the newest entry, and drops the oldest entries
+  # until the table fits. A field that is larger than the whole table
+  # empties it.
+  fn add(self, field: HPACK.Field) -> HPACK.Table
+    needed = field.size()
+
+    if needed > self.max_size
+      self.entries = []
+      self.size = 0
+      return self
+    end
+
+    table = self.evict(self.max_size - needed)
+    table.entries = table.entries.append(field)
+    table.size += needed
+    table
+  end
+
+  # Looks for a field in the static table and then in the dynamic
+  # table. An entry with the same name and value wins over an entry
+  # with the same name.
+  fn find(self, field: HPACK.Field) -> HPACK.Match
+    index = 1
+    named: Option<Int> = Option.None
+
+    for entry in STATIC_TABLE
+      if entry.name == field.name
+        if entry.value == field.value
+          return HPACK.Match.Exact(index)
+        end
+
+        named = Option.Some(named.or(index))
+      end
+
+      index += 1
+    end
+
+    position = self.entries.length() - 1
+
+    while position >= 0
+      entry = self.entries.get(position).unwrap()
+
+      if entry.name == field.name
+        if entry.value == field.value
+          return HPACK.Match.Exact(index)
+        end
+
+        named = Option.Some(named.or(index))
+      end
+
+      index += 1
+      position -= 1
+    end
+
+    match named
+      Option.Some(found) -> HPACK.Match.Name(found)
+      Option.None -> HPACK.Match.None
+    end
+  end
+
+  # Returns the field at an index, or `Option.None` when the index
+  # names no entry.
+  fn get(self, index: Int) -> Option<HPACK.Field>
+    if index < 1
+      return Option.None
+    end
+
+    if index <= STATIC_TABLE_SIZE
+      return STATIC_TABLE.get(index - 1)
+    end
+
+    position = self.entries.length() - (index - STATIC_TABLE_SIZE)
+    position < 0 ? Option.None : self.entries.get(position)
+  end
+
+  # Returns an empty dynamic table that holds at most `max_size`
+  # bytes.
+  fn new(max_size: Int) -> HPACK.Table
+    HPACK.Table{max_size: max_size}
+  end
+
+  # Changes the largest size of the dynamic table, and drops the
+  # oldest entries until the table fits.
+  fn resize(self, max_size: Int) -> HPACK.Table
+    self.max_size = max_size
+    self.evict(max_size)
+  end
+
+  # Drops the oldest entries until the size is at most `limit`.
+  priv fn evict(self, limit: Int) -> HPACK.Table
+    dropped = 0
+    size = self.size
+
+    while size > limit
+      size -= self.entries.get(dropped).unwrap().size()
+      dropped += 1
+    end
+
+    if dropped > 0
+      self.entries = self.entries.slice(
+        dropped,
+        self.entries.length() - dropped,
+      )
+      self.size = size
+    end
+
+    self
+  end
+end

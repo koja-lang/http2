@@ -1,0 +1,179 @@
+alias HTTP.Method
+
+# A message type that this package does not know, for the test of a
+# caller that implements `Collector.Message`.
+priv struct TestNote
+  length: Option<Int>
+  text: Binary
+end
+
+impl Collector.Message for TestNote
+  fn declared_length(self) -> Option<Int>
+    self.length
+  end
+
+  fn with_body(self, body: Binary) -> TestNote
+    self.text = body
+    self
+  end
+end
+
+priv fn upload_head(length: Option<Int>) -> HTTP.Request
+  head = test_request(Method.Post, "/upload", <<>>)
+
+  match length
+    Option.Some(value) ->
+      head.headers = head.headers.append("content-length", "#{value}")
+      head
+
+    Option.None ->
+      head
+  end
+end
+
+test "a collector builds a request from its head and its data"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.Some(11))),
+  )
+  collector = try Test.require(collector.append(stream, <<"hello ">>))
+  collector = try Test.require(collector.append(stream, <<"world">>))
+  (collector, request) = collector.finish(stream)
+  expected = upload_head(Option.Some(11))
+  expected.body = <<"hello world">>
+
+  assert request == Option.Some(expected)
+  assert collector.entries.empty?()
+end
+
+test "a collector builds a response"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Response> = Collector.new(100)
+  collector = try Test.require(
+    collector.start(stream, test_response(200, <<>>)),
+  )
+  collector = try Test.require(collector.append(stream, <<"hello">>))
+  (_, response) = collector.finish(stream)
+
+  assert response == Option.Some(test_response(200, <<"hello">>))
+end
+
+test "a collector builds a type that the caller implements"
+  stream = StreamID{value: 1}
+  collector: Collector<TestNote> = Collector.new(4)
+  head = TestNote{length: Option.Some(5), text: <<>>}
+
+  assert collector.start(stream, head) ==
+    Result.Err(Collector.Error.BodyTooLarge)
+
+  head = TestNote{length: Option.None, text: <<>>}
+  collector = try Test.require(collector.start(stream, head))
+  collector = try Test.require(collector.append(stream, <<"note">>))
+  (_, note) = collector.finish(stream)
+
+  assert note == Option.Some(TestNote{length: Option.None, text: <<"note">>})
+end
+
+test "a message with no data has an empty body"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.None)),
+  )
+  (_, request) = collector.finish(stream)
+
+  assert request == Option.Some(upload_head(Option.None))
+end
+
+test "a collector keeps the messages of different streams apart"
+  first = StreamID{value: 1}
+  second = StreamID{value: 3}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(collector.start(first, upload_head(Option.None)))
+  collector = try Test.require(
+    collector.start(second, upload_head(Option.None)),
+  )
+  collector = try Test.require(collector.append(first, <<"one">>))
+  collector = try Test.require(collector.append(second, <<"two">>))
+  collector = try Test.require(collector.append(first, <<"one">>))
+  (collector, one) = collector.finish(first)
+  (_, two) = collector.finish(second)
+
+  assert one.map(request -> request.body) == Option.Some(<<"oneone">>)
+  assert two.map(request -> request.body) == Option.Some(<<"two">>)
+end
+
+test "start fails for a declared length that is over the limit"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(10)
+  result = collector.start(stream, upload_head(Option.Some(11)))
+
+  assert result.err() == Option.Some(Collector.Error.BodyTooLarge)
+end
+
+test "start takes a declared length that is at the limit"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(10)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.Some(10))),
+  )
+
+  assert collector.entries.has?(stream)
+end
+
+test "append fails when the body passes the limit"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(10)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.None)),
+  )
+  collector = try Test.require(collector.append(stream, <<"0123456789">>))
+  result = collector.append(stream, <<"0">>)
+
+  assert result.err() == Option.Some(Collector.Error.BodyTooLarge)
+end
+
+test "discard drops the entry of a stream"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.None)),
+  )
+  collector = try Test.require(collector.append(stream, <<"hello">>))
+  (collector, request) = collector.discard(stream).finish(stream)
+
+  assert request == Option.None
+  assert collector.entries.empty?()
+end
+
+test "a stream that did not start changes nothing"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(collector.append(stream, <<"hello">>))
+  (collector, request) = collector.discard(stream).finish(stream)
+
+  assert request == Option.None
+  assert collector.entries.empty?()
+end
+
+test "a second start for a stream replaces the first"
+  stream = StreamID{value: 1}
+  collector: Collector<HTTP.Request> = Collector.new(100)
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.None)),
+  )
+  collector = try Test.require(collector.append(stream, <<"old">>))
+  collector = try Test.require(
+    collector.start(stream, upload_head(Option.None)),
+  )
+  collector = try Test.require(collector.append(stream, <<"new">>))
+  (_, request) = collector.finish(stream)
+
+  assert request.map(request -> request.body) == Option.Some(<<"new">>)
+end
+
+test "Collector.Error has a message"
+  assert Collector.Error.BodyTooLarge.message() ==
+    "the body is larger than the limit"
+end

@@ -1,0 +1,39 @@
+@doc """
+What a `Collector` needs from the messages it builds. The package
+implements it for `HTTP.Request` and `HTTP.Response`. Implement it
+for a type of your own to collect that type.
+"""
+protocol Collector.Message
+  @doc """
+  Returns the `content-length` of the message, or `Option.None` when
+  its head has none.
+  """
+  fn declared_length(self) -> Option<Int>
+
+  @doc """
+  Returns the message with `body` as its body.
+  """
+  fn with_body(self, body: Binary) -> Self
+end
+
+impl Collector.Message for HTTP.Request
+  fn declared_length(self) -> Option<Int>
+    self.headers.content_length()
+  end
+
+  fn with_body(self, body: Binary) -> HTTP.Request
+    self.body = body
+    self
+  end
+end
+
+impl Collector.Message for HTTP.Response
+  fn declared_length(self) -> Option<Int>
+    self.headers.content_length()
+  end
+
+  fn with_body(self, body: Binary) -> HTTP.Response
+    self.body = body
+    self
+  end
+end

@@ -1,0 +1,57 @@
+# The states of RFC 9113 section 5.1 that a stream with a message on
+# it can have. A stream that no frame named yet is idle, and a
+# connection keeps no value for it. The reserved states belong to
+# server push, which the package does not have.
+#
+# "Local" is this end of the connection and "remote" is the peer. A
+# side ends when it sends the last frame of its message.
+#
+# Public only because `Stream` holds a state. Not for callers to use.
+@doc false
+enum Stream.State
+  Closed
+  HalfClosedLocal
+  HalfClosedRemote
+  Open
+
+  # Tells if both sides ended.
+  fn closed?(self) -> Bool
+    self == Stream.State.Closed
+  end
+
+  # Returns the state after this end sends the last frame of its
+  # message.
+  fn end_local(self) -> Stream.State
+    match self
+      Stream.State.Open -> Stream.State.HalfClosedLocal
+      Stream.State.HalfClosedRemote -> Stream.State.Closed
+      _ -> self
+    end
+  end
+
+  # Returns the state after the peer sends the last frame of its
+  # message.
+  fn end_remote(self) -> Stream.State
+    match self
+      Stream.State.Open -> Stream.State.HalfClosedRemote
+      Stream.State.HalfClosedLocal -> Stream.State.Closed
+      _ -> self
+    end
+  end
+
+  # Tells if this end can still send on the stream.
+  fn local_open?(self) -> Bool
+    match self
+      Stream.State.Open | Stream.State.HalfClosedRemote -> true
+      _ -> false
+    end
+  end
+
+  # Tells if the peer can still send on the stream.
+  fn remote_open?(self) -> Bool
+    match self
+      Stream.State.Open | Stream.State.HalfClosedLocal -> true
+      _ -> false
+    end
+  end
+end

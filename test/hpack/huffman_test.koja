@@ -1,0 +1,80 @@
+# Every byte value from 0 to 255, in order.
+priv fn every_byte -> Binary
+  bytes = <<>>
+  value = 0
+
+  while value < 256
+    bytes = bytes <> <<value>>
+    value += 1
+  end
+
+  bytes
+end
+
+test "the code lengths make a complete code"
+  total = HUFFMAN_LENGTHS.reduce(
+    0,
+    fn (sum: Int, length: Int) -> Int
+      sum + 1.bsl(HUFFMAN_MAX_LENGTH - length)
+    end,
+  )
+
+  assert total == 1.bsl(HUFFMAN_MAX_LENGTH)
+end
+
+test "the tables have one entry for each symbol"
+  assert HUFFMAN_CODES.length() == 257
+  assert HUFFMAN_LENGTHS.length() == 257
+  assert HUFFMAN_SYMBOLS.length() == 257
+end
+
+test "a string encodes to the bytes of the RFC 7541 examples"
+  host = HPACK.Huffman.encode(<<"www.example.com">>)
+  value = HPACK.Huffman.encode(<<"custom-value">>)
+
+  assert host == hex("f1e3c2e5f23a6ba0ab90f4ff")
+  assert value == hex("25a849e95bb8e8b4bf")
+  assert HPACK.Huffman.encode(<<"no-cache">>) == hex("a8eb10649cbf")
+  assert HPACK.Huffman.encode(<<"custom-key">>) == hex("25a849e95ba97d7f")
+end
+
+test "the bytes of the RFC 7541 examples decode to the string"
+  host = HPACK.Huffman.decode(hex("f1e3c2e5f23a6ba0ab90f4ff"))
+
+  assert host == Result.Ok(<<"www.example.com">>)
+  assert HPACK.Huffman.decode(hex("aec3771a4b")) == Result.Ok(<<"private">>)
+  assert HPACK.Huffman.decode(hex("6402")) == Result.Ok(<<"302">>)
+end
+
+test "every byte value goes through the code and back"
+  bytes = every_byte()
+  coded = HPACK.Huffman.encode(bytes)
+
+  assert HPACK.Huffman.decode(coded) == Result.Ok(bytes)
+  assert HPACK.Huffman.encoded_size(bytes) == coded.byte_size()
+end
+
+test "an empty string goes through the code and back"
+  assert HPACK.Huffman.encode(<<>>) == <<>>
+  assert HPACK.Huffman.decode(<<>>) == Result.Ok(<<>>)
+  assert HPACK.Huffman.encoded_size(<<>>) == 0
+end
+
+test "the end of string symbol in a string fails"
+  result = HPACK.Huffman.decode(hex("ffffffff"))
+
+  assert result == Result.Err(ErrorCode.CompressionError)
+end
+
+test "padding that is not all ones fails"
+  result = HPACK.Huffman.decode(hex("18"))
+
+  assert HPACK.Huffman.decode(hex("1f")) == Result.Ok(<<"a">>)
+  assert result == Result.Err(ErrorCode.CompressionError)
+end
+
+test "padding of a whole byte fails"
+  result = HPACK.Huffman.decode(hex("1fff"))
+
+  assert result == Result.Err(ErrorCode.CompressionError)
+end

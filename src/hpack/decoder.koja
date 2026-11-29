@@ -1,0 +1,136 @@
+@doc """
+Decodes the header blocks that a peer sends, as RFC 7541 defines
+them. One decoder serves one connection, because each block can
+change the dynamic table that the next block reads.
+
+```
+decoder = HPACK.Decoder{}
+(decoder, fields) = try decoder.decode(block, 16384)
+```
+
+A connection has its own decoder. Use this type to read header
+blocks with no connection.
+"""
+struct HPACK.Decoder
+  # The largest dynamic table that the peer can select. It is the
+  # `header_table_size` setting of this endpoint. Change it with
+  # `set_max_table_size`.
+  max_table_size: Int = 4096
+  # The dynamic table. Not for callers to use.
+  table: HPACK.Table = HPACK.Table{}
+
+  @doc """
+  Decodes one complete header block. Returns `Option.None` in place
+  of the fields when the size of the list is more than
+  `max_list_size`. The decoder then still reads the whole block,
+  because the dynamic table must stay the same as that of the peer.
+
+  Fails with `ErrorCode.CompressionError` when the block is not valid.
+  That is a connection error in HTTP/2. Do not use the decoder after
+  it.
+  """
+  fn decode(self, block: Binary, max_list_size: Int)
+    -> (HPACK.Decoder, Option<List<HPACK.Field>>) ! ErrorCode
+
+    fields: List<HPACK.Field> = []
+    list_size = 0
+    position = 0
+    size = block.byte_size()
+    updates = true
+
+    while position < size
+      byte = block.at(position).unwrap()
+
+      if byte >= 0x20 and byte < 0x40
+        if not updates
+          fail ErrorCode.CompressionError
+        end
+
+        (table_size, next) = try HPACK.decode_integer(block, position, 5)
+
+        if table_size > self.max_table_size
+          fail ErrorCode.CompressionError
+        end
+
+        self.table = self.table.resize(table_size)
+        position = next
+      else
+        (field, next) = try self.field(block, position, byte)
+
+        if byte >= 0x40 and byte < 0x80
+          self.table = self.table.add(field)
+        end
+
+        list_size += field.size()
+
+        if list_size <= max_list_size
+          fields = fields.append(field)
+        end
+
+        position = next
+        updates = false
+      end
+    end
+
+    list_size > max_list_size
+      ? (self, Option.None)
+      : (self, Option.Some(fields))
+  end
+
+  @doc """
+  Sets the largest dynamic table that the peer can select. The peer
+  must make its table fit before its next block, so the decoder
+  makes the same change at once.
+  """
+  fn set_max_table_size(self, max_table_size: Int) -> HPACK.Decoder
+    self.max_table_size = max_table_size
+
+    if self.table.max_size > max_table_size
+      self.table = self.table.resize(max_table_size)
+    end
+
+    self
+  end
+
+  # Reads the field at `position`, where `byte` is its first byte.
+  # Returns the field and the position after it.
+  priv fn field(self, block: Binary, position: Int, byte: Int)
+    -> (HPACK.Field, Int) ! ErrorCode
+
+    cond
+      byte >= 0x80 -> try self.indexed(block, position)
+      byte >= 0x40 -> try self.literal(block, position, 6)
+      else -> try self.literal(block, position, 4)
+    end
+  end
+
+  priv fn indexed(self, block: Binary, position: Int)
+    -> (HPACK.Field, Int) ! ErrorCode
+
+    (index, next) = try HPACK.decode_integer(block, position, 7)
+    field = try self.table.get(index).or_err(ErrorCode.CompressionError)
+    (field, next)
+  end
+
+  # Reads a literal field. Its name is an index into the table, or a
+  # string when the index is 0.
+  priv fn literal(self, block: Binary, position: Int, prefix: Int)
+    -> (HPACK.Field, Int) ! ErrorCode
+
+    (index, after_index) = try HPACK.decode_integer(block, position, prefix)
+    name = <<>>
+    after_name = after_index
+
+    if index == 0
+      (text, after_text) = try HPACK.decode_string(block, after_index)
+      name = text
+      after_name = after_text
+    else
+      entry = try self.table.get(index).or_err(ErrorCode.CompressionError)
+      name = entry.name
+    end
+
+    (value, next) = try HPACK.decode_string(block, after_name)
+    (HPACK.Field{name: name, value: value}, next)
+  end
+end

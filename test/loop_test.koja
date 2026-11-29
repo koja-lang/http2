@@ -1,0 +1,233 @@
+alias HTTP.Method
+
+# Gives the events of a server to a collector. Returns the requests
+# that are complete, with their streams.
+priv fn collect_requests(
+  collector: Collector<HTTP.Request>,
+  events: List<ServerConnection.Event>,
+) -> (Collector<HTTP.Request>, List<(StreamID, HTTP.Request)>) ! Test.Failure
+
+  complete: List<(StreamID, HTTP.Request)> = []
+
+  for event in events
+    match event
+      ServerConnection.Event.Request{head: head, stream: stream} ->
+        collector = try Test.require(collector.start(stream, head))
+
+      ServerConnection.Event.Data{data: data, stream: stream} ->
+        collector = try Test.require(collector.append(stream, data))
+
+      ServerConnection.Event.End(stream) ->
+        (next, request) = collector.finish(stream)
+        collector = next
+        complete = complete.append((stream, request.unwrap()))
+
+      _ ->
+        ()
+    end
+  end
+
+  (collector, complete)
+end
+
+# Gives the events of a client to a collector. Returns the responses
+# that are complete, with their streams.
+priv fn collect_responses(
+  collector: Collector<HTTP.Response>,
+  events: List<ClientConnection.Event>,
+) -> (Collector<HTTP.Response>, List<(StreamID, HTTP.Response)>) ! Test.Failure
+
+  complete: List<(StreamID, HTTP.Response)> = []
+
+  for event in events
+    match event
+      ClientConnection.Event.Response{head: head, stream: stream} ->
+        collector = try Test.require(collector.start(stream, head))
+
+      ClientConnection.Event.Data{data: data, stream: stream} ->
+        collector = try Test.require(collector.append(stream, data))
+
+      ClientConnection.Event.End(stream) ->
+        (next, response) = collector.finish(stream)
+        collector = next
+        complete = complete.append((stream, response.unwrap()))
+
+      _ ->
+        ()
+    end
+  end
+
+  (collector, complete)
+end
+
+# Sends `request` from the client, answers it with `response` from
+# the server, and returns what each end collected. Each `read` gets
+# at most `chunk` bytes.
+priv fn round_trip(request: HTTP.Request, response: HTTP.Response, chunk: Int)
+  -> (HTTP.Request, HTTP.Response) ! Test.Failure
+
+  pair = Pair.new(Settings{}, Settings{})
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  (pair, _, server_events) = pair.pump_in_chunks(chunk).take_events()
+  (_, requests) = try collect_requests(Collector.new(1000000), server_events)
+  (_, received) = requests.first().unwrap()
+
+  pair.server = try Test.require(pair.server.respond(stream, response))
+  (pair, client_events, _) = pair.pump_in_chunks(chunk).take_events()
+  (_, responses) = try collect_responses(Collector.new(1000000), client_events)
+  (_, answer) = responses.first().unwrap()
+
+  assert pair.client.open_streams() == 0
+  assert pair.server.open_streams() == 0
+
+  (received, answer)
+end
+
+test "a GET request and its response cross the loop"
+  request = test_request(Method.Get, "/hello?name=koja", <<>>)
+  request.headers = request.headers.append("accept", "text/plain")
+  response = test_response(200, <<"hello koja">>)
+  response.headers = response.headers.append("content-type", "text/plain")
+  (received, answer) = try round_trip(request, response, 1000000)
+  expected = response
+  expected.headers = expected.headers.append("content-length", "10")
+
+  assert received == request
+  assert answer == expected
+end
+
+test "a request and its response cross the loop one byte at a time"
+  request = test_request(Method.Post, "/upload", <<"some bytes">>)
+  response = test_response(201, <<"made">>)
+  (received, answer) = try round_trip(request, response, 1)
+
+  assert received.body == <<"some bytes">>
+  assert received.method == Method.Post
+  assert answer.body == <<"made">>
+  assert answer.status == response.status
+end
+
+test "bodies larger than the flow control windows cross the loop"
+  request = test_request(Method.Post, "/upload", zeros(100000))
+  response = test_response(200, zeros(80000))
+  (received, answer) = try round_trip(request, response, 1000000)
+
+  assert received.body == zeros(100000)
+  assert answer.body == zeros(80000)
+end
+
+test "requests on many streams cross the loop at the same time"
+  pair = Pair.new(Settings{}, Settings{})
+  streams: List<StreamID> = []
+  index = 0
+
+  while index < 20
+    body = "body #{index}".to_binary()
+    request = test_request(Method.Post, "/echo/#{index}", body)
+    (client, stream) = try Test.require(pair.client.request(request))
+    pair.client = client
+    streams = streams.append(stream)
+    index += 1
+  end
+
+  (pair, _, server_events) = pair.pump().take_events()
+  (_, requests) = try collect_requests(Collector.new(1000), server_events)
+
+  assert requests.length() == 20
+  assert pair.server.open_streams() == 20
+
+  for (stream, request) in requests.reverse()
+    response = test_response(200, request.body)
+    pair.server = try Test.require(pair.server.respond(stream, response))
+  end
+
+  (pair, client_events, _) = pair.pump().take_events()
+  (_, responses) = try collect_responses(Collector.new(1000), client_events)
+  bodies: List<Binary> = []
+  answered: List<StreamID> = []
+
+  for (stream, response) in responses
+    bodies = bodies.append(response.body)
+    answered = answered.append(stream)
+  end
+
+  assert responses.length() == 20
+  assert bodies.first() == Option.Some(<<"body 19">>)
+  assert bodies.last() == Option.Some(<<"body 0">>)
+  assert answered.reverse() == streams
+  assert pair.client.open_streams() == 0
+  assert pair.server.open_streams() == 0
+end
+
+test "the stream limit of the server holds the client back"
+  pair = Pair.new(Settings{}, Settings{max_concurrent_streams: 1})
+  request = test_request(Method.Get, "/", <<>>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+
+  assert pair.client.request(request).err() == Option.Some(Error.TooManyStreams)
+
+  pair = pair.pump()
+  pair.server = try Test.require(
+    pair.server.respond(stream, test_response(204, <<>>)),
+  )
+  pair = pair.pump()
+  (_, next) = try Test.require(pair.client.request(request))
+
+  assert next == StreamID{value: 3}
+end
+
+test "a server answers 413 while the request body still arrives"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Post, "/upload", zeros(200000))
+  (client, stream) = try Test.require(pair.client.request(request))
+  (client, output) = client.take_output()
+  pair.client = client
+  (server, events) = pair.server.read(output)
+  pair.server = server
+  collector: Collector<HTTP.Request> = Collector.new(1000)
+
+  head =
+    match events.first()
+      Option.Some(ServerConnection.Event.Request{head: head}) -> head
+      _ -> fail "expected a Request event"
+    end
+
+  assert collector.start(stream, head).err() ==
+    Option.Some(Collector.Error.BodyTooLarge)
+
+  pair.server = try Test.require(
+    pair.server.respond(stream, test_response(413, <<>>)),
+  )
+  (pair, client_events, server_events) = pair.pump().take_events()
+  (_, responses) = try collect_responses(Collector.new(1000), client_events)
+  (_, answer) = responses.first().unwrap()
+
+  assert answer.status == test_response(413, <<>>).status
+  assert server_events.empty?()
+  assert pair.client.open_streams() == 0
+  assert pair.server.open_streams() == 0
+end
+
+test "a graceful shutdown lets the open request end"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  pair = pair.pump()
+  pair.server = pair.server.shut_down()
+  (pair, _, _) = pair.pump().take_events()
+  pair.server = try Test.require(
+    pair.server.respond(stream, test_response(200, <<"bye">>)),
+  )
+  (pair, client_events, server_events) = pair.pump().take_events()
+  (_, responses) = try collect_responses(Collector.new(1000), client_events)
+  (_, answer) = responses.first().unwrap()
+
+  assert answer.body == <<"bye">>
+  assert client_events.last() ==
+    Option.Some(ClientConnection.Event.Closed(ErrorCode.NoError))
+  assert server_events == [ServerConnection.Event.Closed(ErrorCode.NoError)]
+  assert pair.client.request(request).err() == Option.Some(Error.Closed)
+end

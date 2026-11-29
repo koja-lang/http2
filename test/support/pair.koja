@@ -1,0 +1,96 @@
+# A client and a server that talk to each other with no network. The
+# output of each end is the input of the other.
+#
+# `client_events` and `server_events` hold what each end reported
+# since the last `take_events`.
+priv struct Pair
+  client: ClientConnection
+  client_events: List<ClientConnection.Event> = []
+  server: ServerConnection
+  server_events: List<ServerConnection.Event> = []
+
+  # Returns a pair after the opening exchange, with no events.
+  fn new(client: Settings, server: Settings) -> Pair
+    pair = Pair{
+      client: ClientConnection.new(client),
+      server: ServerConnection.new(server),
+    }
+
+    (settled, _, _) = pair.pump().take_events()
+    settled
+  end
+
+  # Moves the output of each end to the other end until both ends are
+  # quiet.
+  fn pump(self) -> Pair
+    self.pump_in_chunks(1000000)
+  end
+
+  # Does what `pump` does, and gives an end at most `chunk` bytes in
+  # one `read`, so a test can make frames arrive in pieces.
+  fn pump_in_chunks(self, chunk: Int) -> Pair
+    pair = self
+
+    loop
+      (client, to_server) = pair.client.take_output()
+      (server, to_client) = pair.server.take_output()
+
+      if to_client.byte_size() == 0 and to_server.byte_size() == 0
+        break
+      end
+
+      pair.client = client
+      pair.server = server
+      pair = pair.to_server(to_server, chunk).to_client(to_client, chunk)
+    end
+
+    pair.to_server(<<>>, chunk).to_client(<<>>, chunk)
+  end
+
+  # Returns the events of both ends and clears them.
+  fn take_events(self)
+    -> (Pair, List<ClientConnection.Event>, List<ServerConnection.Event>)
+
+    client_events = self.client_events
+    server_events = self.server_events
+    self.client_events = []
+    self.server_events = []
+    (self, client_events, server_events)
+  end
+
+  priv fn to_client(self, bytes: Binary, chunk: Int) -> Pair
+    position = 0
+
+    loop
+      piece = slice_bytes(bytes, position, chunk)
+      (client, events) = self.client.read(piece)
+      self.client = client
+      self.client_events = self.client_events.concat(events)
+      position += chunk
+
+      if position >= bytes.byte_size()
+        break
+      end
+    end
+
+    self
+  end
+
+  priv fn to_server(self, bytes: Binary, chunk: Int) -> Pair
+    position = 0
+
+    loop
+      piece = slice_bytes(bytes, position, chunk)
+      (server, events) = self.server.read(piece)
+      self.server = server
+      self.server_events = self.server_events.concat(events)
+      position += chunk
+
+      if position >= bytes.byte_size()
+        break
+      end
+    end
+
+    self
+  end
+end

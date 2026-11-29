@@ -1,0 +1,30 @@
+test "every code of RFC 9113 has a named variant"
+  assert ErrorCode.from_int(0) == ErrorCode.NoError
+  assert ErrorCode.from_int(1) == ErrorCode.ProtocolError
+  assert ErrorCode.from_int(2) == ErrorCode.InternalError
+  assert ErrorCode.from_int(3) == ErrorCode.FlowControlError
+  assert ErrorCode.from_int(4) == ErrorCode.SettingsTimeout
+  assert ErrorCode.from_int(5) == ErrorCode.StreamClosed
+  assert ErrorCode.from_int(6) == ErrorCode.FrameSizeError
+  assert ErrorCode.from_int(7) == ErrorCode.RefusedStream
+  assert ErrorCode.from_int(8) == ErrorCode.Cancel
+  assert ErrorCode.from_int(9) == ErrorCode.CompressionError
+  assert ErrorCode.from_int(10) == ErrorCode.ConnectError
+  assert ErrorCode.from_int(11) == ErrorCode.EnhanceYourCalm
+  assert ErrorCode.from_int(12) == ErrorCode.InadequateSecurity
+  assert ErrorCode.from_int(13) == ErrorCode.HTTP1_1Required
+end
+
+test "a code goes to the wire and comes back"
+  code = 0
+
+  while code <= 13
+    assert ErrorCode.from_int(code).to_int() == code
+    code += 1
+  end
+end
+
+test "a code with no name is Unknown"
+  assert ErrorCode.from_int(14) == ErrorCode.Unknown(14)
+  assert ErrorCode.Unknown(4096).to_int() == 4096
+end

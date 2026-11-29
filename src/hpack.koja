@@ -1,0 +1,101 @@
+# HPACK is the header compression of RFC 7541. `HPACK` itself holds
+# no state. It is the home of the types that do, and of the integer
+# and string coding that `HPACK.Decoder` and `HPACK.Encoder` share.
+#
+# Public only because a connection carries a decoder and an encoder.
+# Not for callers to use.
+@doc false
+struct HPACK
+  # Reads the integer that starts at `position`, as RFC 7541 section
+  # 5.1 defines it. `prefix` is the number of low bits of the first
+  # byte that belong to the integer. Returns the integer and the
+  # position after it.
+  #
+  # An integer can run for five more bytes after its first, which
+  # covers every value below 2^35.
+  fn decode_integer(bytes: Binary, position: Int, prefix: Int)
+    -> (Int, Int) ! ErrorCode
+
+    limit = 1.bsl(prefix) - 1
+    first = try HPACK.byte_at(bytes, position)
+    next = position + 1
+    value = first.band(limit)
+
+    if value < limit
+      return (value, next)
+    end
+
+    more = true
+    shift = 0
+
+    while more
+      if shift > 28
+        fail ErrorCode.CompressionError
+      end
+
+      byte = try HPACK.byte_at(bytes, next)
+      more = byte >= 0x80
+      next += 1
+      value += byte.band(0x7f).bsl(shift)
+      shift += 7
+    end
+
+    (value, next)
+  end
+
+  # Reads the string that starts at `position`, as RFC 7541 section
+  # 5.2 defines it, and decodes its Huffman code when it has one.
+  # Returns the bytes of the string and the position after it.
+  fn decode_string(bytes: Binary, position: Int) -> (Binary, Int) ! ErrorCode
+    first = try HPACK.byte_at(bytes, position)
+    (length, start) = try HPACK.decode_integer(bytes, position, 7)
+
+    if bytes.byte_size() - start < length
+      fail ErrorCode.CompressionError
+    end
+
+    text = slice_bytes(bytes, start, length)
+
+    if first >= 0x80
+      text = try HPACK.Huffman.decode(text)
+    end
+
+    (text, start + length)
+  end
+
+  # Writes an integer. `flags` holds the high bits of the first byte,
+  # which are the bits above `prefix`.
+  fn encode_integer(value: Int, prefix: Int, flags: Int) -> Binary
+    limit = 1.bsl(prefix) - 1
+
+    if value < limit
+      return <<flags.bor(value)>>
+    end
+
+    out = <<flags.bor(limit)>>
+    rest = value - limit
+
+    while rest >= 128
+      out = out <> <<(rest % 128 + 128)>>
+      rest = rest / 128
+    end
+
+    out <> <<rest>>
+  end
+
+  # Writes a string, with the Huffman code when that is shorter.
+  fn encode_string(text: Binary) -> Binary
+    coded_size = HPACK.Huffman.encoded_size(text)
+
+    if coded_size < text.byte_size()
+      return HPACK.encode_integer(coded_size, 7, 0x80) <>
+        HPACK.Huffman.encode(text)
+    end
+
+    HPACK.encode_integer(text.byte_size(), 7, 0) <> text
+  end
+
+  priv fn byte_at(bytes: Binary, position: Int) -> Int ! ErrorCode
+    try bytes.at(position).or_err(ErrorCode.CompressionError)
+  end
+end

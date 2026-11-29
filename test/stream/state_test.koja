@@ -1,0 +1,43 @@
+test "an open stream lets both sides send"
+  state = Stream.State.Open
+
+  assert state.local_open?()
+  assert state.remote_open?()
+  assert not state.closed?()
+end
+
+test "the local side ends first"
+  state = Stream.State.Open.end_local()
+
+  assert state == Stream.State.HalfClosedLocal
+  assert not state.local_open?()
+  assert state.remote_open?()
+  assert state.end_remote() == Stream.State.Closed
+end
+
+test "the remote side ends first"
+  state = Stream.State.Open.end_remote()
+
+  assert state == Stream.State.HalfClosedRemote
+  assert state.local_open?()
+  assert not state.remote_open?()
+  assert state.end_local() == Stream.State.Closed
+end
+
+test "a side that ended does not end again"
+  local = Stream.State.HalfClosedLocal
+  remote = Stream.State.HalfClosedRemote
+
+  assert local.end_local() == local
+  assert remote.end_remote() == remote
+end
+
+test "a closed stream stays closed"
+  state = Stream.State.Closed
+
+  assert state.closed?()
+  assert state.end_local() == Stream.State.Closed
+  assert state.end_remote() == Stream.State.Closed
+  assert not state.local_open?()
+  assert not state.remote_open?()
+end

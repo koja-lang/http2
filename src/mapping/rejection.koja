@@ -1,0 +1,8 @@
+# Why `Mapping` cannot make a message from a list of header fields.
+# `Malformed` is a list that breaks a rule of RFC 9113 section 8.
+# `UnsupportedMethod` is a correct request whose method is not in
+# `HTTP.Method`, with the name of the method.
+priv enum Mapping.Rejection
+  Malformed
+  UnsupportedMethod(String)
+end

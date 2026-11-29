@@ -1,0 +1,542 @@
+alias HTTP.Method
+alias HTTP.Request
+alias HTTP.Response
+
+# The largest frame payload that a `max_frame_size` setting can allow.
+priv const LARGEST_FRAME_SIZE: Int = 16777215
+
+# The largest value that a setting can carry.
+priv const LARGEST_SETTING: Int = 4294967295
+
+# The largest stream identifier.
+priv const LARGEST_STREAM: Int = 2147483647
+
+# The number of reply frames that can wait for `take_output`. A reply
+# is a frame that the peer made the connection send.
+priv const MAX_QUEUED_REPLIES: Int = 1000
+
+# The number of streams that the peer can open and then reset before
+# a response, above the number of streams that ended in the usual way.
+priv const MAX_RAPID_RESETS: Int = 1000
+
+# The payload of the PING frames that `ping` sends.
+priv const PING_DATA: Binary = <<0, 0, 0, 0, 0, 0, 0, 0>>
+
+priv const SETTING_ENABLE_PUSH: Int = 2
+priv const SETTING_HEADER_TABLE_SIZE: Int = 1
+priv const SETTING_INITIAL_WINDOW_SIZE: Int = 4
+priv const SETTING_MAX_CONCURRENT_STREAMS: Int = 3
+priv const SETTING_MAX_FRAME_SIZE: Int = 5
+priv const SETTING_MAX_HEADER_LIST_SIZE: Int = 6
+
+# The smallest frame payload that a `max_frame_size` setting can
+# allow. It is also the size that applies before a setting arrives.
+priv const SMALLEST_FRAME_SIZE: Int = 16384
+
+# The core that `ClientConnection` and `ServerConnection` share. It is
+# one end of an HTTP/2 connection as a value. It takes the bytes that
+# arrived and gives back events and the bytes to send.
+#
+# The functions for the owner are in this file. The functions that
+# act on the frames of the peer are in `connection/receiving.koja`,
+# and the functions that put messages on the wire are in
+# `connection/sending.koja`.
+#
+# - `accepted_stream` is the highest stream of the peer that became a
+# stream of this connection. A GOAWAY frame carries it.
+# - `acked` says that the peer acknowledged `settings`.
+# - `block` is the header block that is still arriving.
+# - `buffer` holds the bytes of a frame that did not arrive in full.
+# - `credit` is the number of body bytes that arrived and that the
+# connection did not yet give back to the peer as window.
+# - `events` holds the events for the next `read` to return.
+# - `going_away` says that this end sent a GOAWAY frame, and
+# `peer_going_away` says that the peer did.
+# - `last_peer_stream` is the highest stream that the peer named in a
+# HEADERS frame. A stream above it is idle.
+# - `next_stream` is the stream of the next request of a client.
+# - `order` holds the keys of `streams` in the order the streams
+# opened. The order of a map differs between the backends, so the
+# connection reads this list where order reaches the wire or the
+# events.
+# - `peer_max_frame_size`, `peer_max_streams`, and `peer_window` are
+# settings of the peer. `peer_window` is its initial window size.
+# - `preface` says that a server still waits for the client preface.
+# - `rapid_resets` and `replies` count what a peer can use for an
+# attack.
+# - `settings` holds what this end announced.
+# - `settings_received` says that the first SETTINGS frame arrived.
+#
+# Public only because the two connection types hold it. Not for
+# callers to use.
+@doc false
+struct Connection
+  accepted_stream: Int = 0
+  acked: Bool = false
+  block: Option<Connection.Block> = Option.None
+  buffer: Binary = <<>>
+  closed: Bool = false
+  credit: Int = 0
+  decoder: HPACK.Decoder = HPACK.Decoder{}
+  encoder: HPACK.Encoder = HPACK.Encoder{}
+  events: List<Connection.Event> = []
+  going_away: Bool = false
+  last_peer_stream: Int = 0
+  next_stream: Int = 1
+  order: List<Int> = []
+  output: Binary = <<>>
+  peer_going_away: Bool = false
+  peer_max_frame_size: Int = 16384
+  peer_max_streams: Option<Int> = Option.None
+  peer_window: Int = 65535
+  preface: Bool = false
+  rapid_resets: Int = 0
+  receive_window: Window = Window{}
+  replies: Int = 0
+  role: Connection.Role
+  send_window: Window = Window{}
+  settings: Settings
+  settings_received: Bool = false
+  streams: Map<Int, Stream> = [:]
+
+  # Returns a connection that has its first frames in its output. A
+  # client starts with the preface. Both ends announce `settings`,
+  # with each value moved into the range that the protocol allows.
+  fn new(role: Connection.Role, settings: Settings) -> Connection
+    conn = Connection{
+      preface: role == Connection.Role.Server,
+      role: role,
+      settings: Connection.clamp(settings),
+    }
+
+    if role == Connection.Role.Client
+      conn.output = PREFACE
+    end
+
+    conn.send(Frame.Settings{ack: false, values: conn.setting_values()})
+  end
+
+  # Returns the number of streams that are open.
+  fn open_streams(self) -> Int
+    self.streams.length()
+  end
+
+  # Queues a PING frame. A `Pong` event reports the answer.
+  fn ping(self) -> Connection
+    self.closed ? self : self.send(Frame.Ping{ack: false, data: PING_DATA})
+  end
+
+  # Takes bytes from the peer and returns the events that they
+  # caused. A closed connection reads no bytes.
+  fn read(self, bytes: Binary) -> (Connection, List<Connection.Event>)
+    conn = self
+
+    if not conn.closed
+      conn.buffer = conn.buffer <> bytes
+      conn = conn.read_preface().read_frames().return_credit()
+    end
+
+    events = conn.events
+    conn.events = []
+    (conn, events)
+  end
+
+  # Opens a stream and queues a request on it.
+  fn request(self, request: Request) -> (Connection, StreamID) ! Error
+    if self.closed
+      fail Error.Closed
+    end
+
+    if self.going_away or self.peer_going_away
+      fail Error.GoingAway
+    end
+
+    if self.next_stream > LARGEST_STREAM
+      fail Error.StreamsExhausted
+    end
+
+    match self.peer_max_streams
+      Option.Some(limit) when self.streams.length() >= limit ->
+        fail Error.TooManyStreams
+      _ -> ()
+    end
+
+    fields = try Mapping.request_fields(request)
+    id = self.next_stream
+    stream = Stream.new(self.initial_window(), self.peer_window)
+    stream.head_sent = true
+    stream.no_body = request.method == Method.Head
+    self.next_stream += 2
+
+    (self.send_message(id, stream, fields, request.body), StreamID{value: id})
+  end
+
+  # Cancels one stream. The owner gets no `Reset` event for it.
+  fn reset(self, stream: StreamID, code: ErrorCode) -> Connection
+    self.streams.has?(stream.value)
+      ? self.cancel(stream.value, code).settle()
+      : self
+  end
+
+  # Queues the response to the request on a stream. The owner gets no
+  # more events for the stream.
+  fn respond(self, stream: StreamID, response: Response) -> Connection ! Error
+    if self.closed
+      fail Error.Closed
+    end
+
+    id = stream.value
+    open = try self.streams.get(id).or_err(Error.StreamClosed)
+
+    if open.head_sent
+      fail Error.StreamClosed
+    end
+
+    open.head_sent = true
+    open.quiet = true
+    fields = Mapping.response_fields(response)
+
+    self.send_message(id, open, fields, response.body).settle()
+  end
+
+  # Queues a GOAWAY frame with no error. The connection takes no new
+  # streams, and it closes when its last stream ends.
+  fn shut_down(self) -> Connection
+    if self.closed or self.going_away
+      return self
+    end
+
+    self.going_away = true
+
+    self.send(
+      Frame.GoAway{
+        code: ErrorCode.NoError,
+        debug: <<>>,
+        last_stream: self.accepted_stream,
+      },
+    ).settle()
+  end
+
+  # Returns the bytes to send to the peer and clears them.
+  fn take_output(self) -> (Connection, Binary)
+    output = self.output
+    self.output = <<>>
+    self.replies = 0
+    (self, output)
+  end
+
+  # Sends RST_STREAM for a stream and forgets the stream.
+  priv fn cancel(self, id: Int, code: ErrorCode) -> Connection
+    self.send(Frame.ResetStream{code: code, stream: id}).drop(id)
+  end
+
+  # Moves each setting into the range that the protocol allows.
+  priv fn clamp(settings: Settings) -> Settings
+    frame_size = settings.max_frame_size
+    list_size = settings.max_header_list_size
+    streams = settings.max_concurrent_streams
+    table_size = settings.header_table_size
+    window = settings.initial_window_size
+
+    Settings{
+      header_table_size: Connection.within(table_size, 0, LARGEST_SETTING),
+      initial_window_size: Connection.within(window, 0, MAX_WINDOW),
+      max_concurrent_streams: Connection.within(streams, 0, LARGEST_SETTING),
+      max_frame_size: Connection.within(
+        frame_size,
+        SMALLEST_FRAME_SIZE,
+        LARGEST_FRAME_SIZE,
+      ),
+      max_header_list_size: Connection.within(list_size, 0, LARGEST_SETTING),
+    }
+  end
+
+  # Ends the connection. It forgets its streams and reads no more
+  # bytes. The next `read` returns the `Closed` event.
+  priv fn close(self, code: ErrorCode) -> Connection
+    self.block = Option.None
+    self.buffer = <<>>
+    self.closed = true
+    self.order = []
+    self.streams = Map.new()
+    self.emit(Connection.Event.Closed(code))
+  end
+
+  # Forgets a stream.
+  priv fn drop(self, id: Int) -> Connection
+    self.order = self.order.filter(other -> other != id)
+    self.streams = self.streams.remove(id)
+    self
+  end
+
+  priv fn emit(self, event: Connection.Event) -> Connection
+    self.events = self.events.append(event)
+    self
+  end
+
+  # Tells if a frame can arrive now. The first frame of the peer is
+  # SETTINGS, and only CONTINUATION can follow a header block that
+  # did not end.
+  priv fn expected?(self, frame: Frame) -> Bool
+    match frame
+      Frame.Continuation{stream: _} ->
+        self.block.some?()
+
+      Frame.Settings{ack: ack} ->
+        self.block.none?() and (self.settings_received or not ack)
+
+      _ ->
+        self.block.none?() and self.settings_received
+    end
+  end
+
+  # Ends the connection for an error of the peer. Queues a GOAWAY
+  # frame with the code.
+  priv fn fail_connection(self, code: ErrorCode) -> Connection
+    self.send(
+      Frame.GoAway{code: code, debug: <<>>, last_stream: self.accepted_stream},
+    ).close(code)
+  end
+
+  # Ends one stream for an error of the peer. Queues RST_STREAM with
+  # the code. The owner gets a `Reset` event when it knows the stream
+  # and still gets events for it.
+  priv fn fail_stream(self, id: Int, code: ErrorCode) -> Connection
+    conn = self.reply(Frame.ResetStream{code: code, stream: id})
+
+    match conn.streams.get(id)
+      Option.Some(stream) when not stream.quiet ->
+        event = Connection.Event.Reset{code: code, stream: StreamID{value: id}}
+        conn.drop(id).emit(event)
+
+      _ ->
+        conn.drop(id)
+    end
+  end
+
+  # Forgets a stream that both ends finished.
+  priv fn finish(self, id: Int) -> Connection
+    if self.rapid_resets > 0
+      self.rapid_resets -= 1
+    end
+
+    self.drop(id)
+  end
+
+  # Acts on one frame of the peer.
+  priv fn handle(self, frame: Frame) -> Connection
+    if not self.expected?(frame)
+      return self.fail_connection(ErrorCode.ProtocolError)
+    end
+
+    match frame
+      Frame.Continuation{block: block, end_headers: end_headers, stream: id} ->
+        self.on_continuation(block, end_headers, id)
+
+      Frame.Data{data: data, end_stream: end_stream, size: size, stream: id} ->
+        self.on_data(data, end_stream, size, id)
+
+      Frame.GoAway{code: code, last_stream: last_stream} ->
+        self.on_goaway(code, last_stream)
+
+      Frame.Headers{
+        block: block,
+        end_headers: end_headers,
+        end_stream: end_stream,
+        stream: id
+      } ->
+        self.on_headers(block, end_headers, end_stream, id)
+
+      Frame.Ping{ack: ack, data: data} ->
+        self.on_ping(ack, data)
+
+      Frame.Priority{payload: payload, stream: id} ->
+        self.on_priority(payload, id)
+
+      Frame.PushPromise{stream: _} ->
+        self.fail_connection(ErrorCode.ProtocolError)
+
+      Frame.ResetStream{code: code, stream: id} ->
+        self.on_reset(code, id)
+
+      Frame.Settings{ack: ack, values: values} ->
+        self.on_settings(ack, values)
+
+      Frame.Unknown{kind: _} ->
+        self
+
+      Frame.WindowUpdate{increment: increment, stream: id} ->
+        self.on_window_update(increment, id)
+    end
+  end
+
+  # Tells if no frame opened a stream yet. A client opens the odd
+  # streams, and no end opens the even streams, because the package
+  # has no server push.
+  priv fn idle?(self, id: Int) -> Bool
+    cond
+      id % 2 == 0 -> true
+      self.role == Connection.Role.Client -> id >= self.next_stream
+      else -> id > self.last_peer_stream
+    end
+  end
+
+  # The receive window that a new stream gets. The setting of this
+  # end applies after the peer acknowledges it.
+  priv fn initial_window(self) -> Int
+    self.acked ? self.settings.initial_window_size : DEFAULT_WINDOW
+  end
+
+  # The largest frame payload that the peer can send. The setting of
+  # this end applies after the peer acknowledges it.
+  priv fn max_frame_size(self) -> Int
+    self.acked ? self.settings.max_frame_size : SMALLEST_FRAME_SIZE
+  end
+
+  # Stores a stream, and records its place in the order when it is
+  # new.
+  priv fn put(self, id: Int, stream: Stream) -> Connection
+    if not self.streams.has?(id)
+      self.order = self.order.append(id)
+    end
+
+    self.streams = self.streams.put(id, stream)
+    self
+  end
+
+  # Acts on each complete frame in the buffer, and keeps the bytes of
+  # a frame that did not arrive in full.
+  priv fn read_frames(self) -> Connection
+    conn = self
+    position = 0
+
+    loop
+      if conn.closed or conn.preface
+        break
+      end
+
+      match Frame.decode(conn.buffer, position, conn.max_frame_size())
+        Result.Ok(Option.Some((frame, next))) ->
+          conn = conn.handle(frame).settle()
+          position = next
+
+        Result.Ok(Option.None) ->
+          break
+
+        Result.Err(code) ->
+          conn = conn.fail_connection(code)
+      end
+    end
+
+    conn.buffer = conn.closed ? <<>> : drop_bytes(conn.buffer, position)
+    conn
+  end
+
+  # Takes the client preface off the buffer of a server. Bytes that
+  # cannot start the preface are a connection error.
+  priv fn read_preface(self) -> Connection
+    if not self.preface
+      return self
+    end
+
+    expected = PREFACE.byte_size()
+    size = self.buffer.byte_size()
+
+    if size < expected
+      return slice_bytes(PREFACE, 0, size) == self.buffer
+        ? self
+        : self.fail_connection(ErrorCode.ProtocolError)
+    end
+
+    if slice_bytes(self.buffer, 0, expected) != PREFACE
+      return self.fail_connection(ErrorCode.ProtocolError)
+    end
+
+    self.buffer = drop_bytes(self.buffer, expected)
+    self.preface = false
+    self
+  end
+
+  # Queues a frame that the peer made the connection send. A peer
+  # that causes too many of them before the owner takes the output
+  # gets a connection error.
+  priv fn reply(self, frame: Frame) -> Connection
+    self.replies += 1
+
+    self.replies > MAX_QUEUED_REPLIES
+      ? self.fail_connection(ErrorCode.EnhanceYourCalm)
+      : self.send(frame)
+  end
+
+  # Gives the peer back the window for the body bytes that arrived,
+  # with one WINDOW_UPDATE frame for the connection and one for each
+  # stream that got bytes.
+  priv fn return_credit(self) -> Connection
+    if self.closed or self.credit == 0
+      return self
+    end
+
+    conn = self.send(Frame.WindowUpdate{increment: self.credit, stream: 0})
+    conn.receive_window = conn.receive_window.restore(conn.credit)
+    conn.credit = 0
+
+    for id in conn.order
+      match conn.streams.get(id)
+        Option.Some(stream) when stream.credit > 0 ->
+          (next, credit) = stream.take_credit()
+          conn.streams = conn.streams.put(id, next)
+
+          if next.state.remote_open?()
+            conn = conn.send(Frame.WindowUpdate{increment: credit, stream: id})
+          end
+
+        _ ->
+          ()
+      end
+    end
+
+    conn
+  end
+
+  priv fn send(self, frame: Frame) -> Connection
+    self.output = self.output <> frame.encode()
+    self
+  end
+
+  # The settings that the first SETTINGS frame announces. A client
+  # also turns server push off.
+  priv fn setting_values(self) -> List<(Int, Int)>
+    values = [(SETTING_HEADER_TABLE_SIZE, self.settings.header_table_size)]
+
+    if self.role == Connection.Role.Client
+      values = values.append((SETTING_ENABLE_PUSH, 0))
+    end
+
+    values.concat(
+      [
+        (SETTING_MAX_CONCURRENT_STREAMS, self.settings.max_concurrent_streams),
+        (SETTING_INITIAL_WINDOW_SIZE, self.settings.initial_window_size),
+        (SETTING_MAX_FRAME_SIZE, self.settings.max_frame_size),
+        (SETTING_MAX_HEADER_LIST_SIZE, self.settings.max_header_list_size)
+      ],
+    )
+  end
+
+  # Closes the connection with no error when one end sent GOAWAY and
+  # the last stream ended.
+  priv fn settle(self) -> Connection
+    leaving = self.going_away or self.peer_going_away
+
+    leaving and self.streams.empty?() and not self.closed
+      ? self.close(ErrorCode.NoError)
+      : self
+  end
+
+  priv fn within(value: Int, low: Int, high: Int) -> Int
+    cond
+      value < low -> low
+      value > high -> high
+      else -> value
+    end
+  end
+end

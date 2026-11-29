@@ -1,0 +1,13 @@
+# One unfinished message of a `Collector`. It holds the head, the
+# pieces of the body in the order they arrived, and the number of
+# bytes in them. The pieces are joined one time, when the message is
+# complete.
+#
+# Public only because `Collector` holds entries. Not for callers to
+# use.
+@doc false
+struct Collector.Entry<T>
+  head: T
+  pieces: List<Binary> = []
+  size: Int = 0
+end

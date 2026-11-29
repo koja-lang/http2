@@ -1,0 +1,61 @@
+test "an integer that fits the prefix takes one byte"
+  assert HPACK.encode_integer(10, 5, 0) == hex("0a")
+  assert HPACK.decode_integer(hex("0a"), 0, 5) == Result.Ok((10, 1))
+end
+
+test "an integer that fills the prefix continues in the next bytes"
+  assert HPACK.encode_integer(1337, 5, 0) == hex("1f9a0a")
+  assert HPACK.decode_integer(hex("1f9a0a"), 0, 5) == Result.Ok((1337, 3))
+end
+
+test "an integer can use a whole byte as its prefix"
+  assert HPACK.encode_integer(42, 8, 0) == hex("2a")
+  assert HPACK.decode_integer(hex("2a"), 0, 8) == Result.Ok((42, 1))
+end
+
+test "an integer keeps the flags above its prefix"
+  assert HPACK.encode_integer(2, 7, 0x80) == hex("82")
+  assert HPACK.encode_integer(1337, 5, 0x20) == hex("3f9a0a")
+  assert HPACK.decode_integer(hex("3f9a0a"), 0, 5) == Result.Ok((1337, 3))
+end
+
+test "an integer starts at the given position"
+  assert HPACK.decode_integer(hex("ffff1f9a0a"), 2, 5) == Result.Ok((1337, 5))
+end
+
+test "an integer that stops before its last byte fails"
+  result = HPACK.decode_integer(hex("1f9a"), 0, 5)
+
+  assert result == Result.Err(ErrorCode.CompressionError)
+end
+
+test "an integer with more than five continuation bytes fails"
+  result = HPACK.decode_integer(hex("1fffffffffff01"), 0, 5)
+
+  assert result == Result.Err(ErrorCode.CompressionError)
+end
+
+test "a string without a Huffman code goes to bytes and back"
+  bytes = HPACK.encode_string(<<"/?">>)
+
+  assert bytes == hex("022f3f")
+  assert HPACK.decode_string(bytes, 0) == Result.Ok((<<"/?">>, 3))
+end
+
+test "a string uses the Huffman code when that is shorter"
+  bytes = HPACK.encode_string(<<"www.example.com">>)
+
+  assert bytes == hex("8cf1e3c2e5f23a6ba0ab90f4ff")
+  assert HPACK.decode_string(bytes, 0) == Result.Ok((<<"www.example.com">>, 13))
+end
+
+test "an empty string takes one byte"
+  assert HPACK.encode_string(<<>>) == hex("00")
+  assert HPACK.decode_string(hex("00"), 0) == Result.Ok((<<>>, 1))
+end
+
+test "a string that is shorter than its length fails"
+  result = HPACK.decode_string(hex("0a6375"), 0)
+
+  assert result == Result.Err(ErrorCode.CompressionError)
+end

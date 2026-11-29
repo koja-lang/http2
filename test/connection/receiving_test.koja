@@ -1,0 +1,700 @@
+alias HTTP.Method
+
+priv fn closed_event(code: ErrorCode) -> Connection.Event
+  Connection.Event.Closed(code)
+end
+
+priv fn data_event(stream: Int, data: Binary) -> Connection.Event
+  Connection.Event.Data{data: data, stream: StreamID{value: stream}}
+end
+
+priv fn end_event(stream: Int) -> Connection.Event
+  Connection.Event.End(StreamID{value: stream})
+end
+
+# The `Request` event for `get_fields` on a stream.
+priv fn get_event(stream: Int) -> Connection.Event
+  request = test_request(Method.Get, "/", <<>>)
+  Connection.Event.Request{head: request, stream: StreamID{value: stream}}
+end
+
+# The `Request` event for `post_fields` on a stream.
+priv fn post_event(stream: Int) -> Connection.Event
+  request = test_request(Method.Post, "/upload", <<>>)
+  Connection.Event.Request{head: request, stream: StreamID{value: stream}}
+end
+
+priv fn reset_event(stream: Int, code: ErrorCode) -> Connection.Event
+  Connection.Event.Reset{code: code, stream: StreamID{value: stream}}
+end
+
+priv fn reset_frame(stream: Int, code: ErrorCode) -> Frame
+  Frame.ResetStream{code: code, stream: stream}
+end
+
+# A client core with one `GET` request sent on stream 1 and an empty
+# output.
+priv fn waiting_client -> Connection
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, _) = open_client(Settings{}).request(request).unwrap()
+  (conn, _) = conn.take_output()
+  conn
+end
+
+priv fn window_frame(stream: Int, increment: Int) -> Frame
+  Frame.WindowUpdate{increment: increment, stream: stream}
+end
+
+test "a request with no body is a Request event and an End event"
+  frame = head_frame(1, get_fields(), true)
+  (conn, events, sent) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [get_event(1), end_event(1)]
+  assert sent.empty?()
+  assert conn.open_streams() == 1
+  assert conn.accepted_stream == 1
+end
+
+test "the body of a request arrives as Data events"
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, <<"hello ">>, false),
+    data_frame(1, <<"world">>, true)
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+  expected = [
+    post_event(1),
+    data_event(1, <<"hello ">>),
+    data_event(1, <<"world">>),
+    end_event(1)
+  ]
+
+  assert events == expected
+end
+
+test "the connection gives back the window for the body bytes"
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, <<"hello">>, false)
+  ]
+  (conn, _, sent) = exchange(open_server(Settings{}), frames)
+
+  assert sent == [window_frame(0, 5), window_frame(1, 5)]
+  assert conn.receive_window.size == 65535
+  assert conn.credit == 0
+end
+
+test "a stream that the peer ended gets no window back"
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, <<"hello">>, true)
+  ]
+  (_, _, sent) = exchange(open_server(Settings{}), frames)
+
+  assert sent == [window_frame(0, 5)]
+end
+
+test "padding counts against the window"
+  padded = Frame.Unknown{
+    flags: FLAG_PADDED,
+    kind: KIND_DATA,
+    payload: <<7, "hi", 0, 0, 0, 0, 0, 0, 0>>,
+    stream: 1,
+  }
+  frames = [head_frame(1, post_fields(), false), padded]
+  (_, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), data_event(1, <<"hi">>)]
+  assert sent == [window_frame(0, 10), window_frame(1, 10)]
+end
+
+test "a header block can continue in CONTINUATION frames"
+  block = block_of(get_fields())
+  frames = [
+    Frame.Headers{
+      block: slice_bytes(block, 0, 3),
+      end_headers: false,
+      end_stream: true,
+      stream: 1,
+    },
+    Frame.Continuation{
+      block: slice_bytes(block, 3, 2),
+      end_headers: false,
+      stream: 1,
+    },
+    Frame.Continuation{
+      block: drop_bytes(block, 5),
+      end_headers: true,
+      stream: 1,
+    }
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events == [get_event(1), end_event(1)]
+end
+
+test "a CONTINUATION with no header block closes the connection"
+  frame = Frame.Continuation{block: <<0x82>>, end_headers: true, stream: 1}
+  (_, events, _) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "a CONTINUATION for another stream closes the connection"
+  frames = [
+    Frame.Headers{
+      block: <<0x82>>,
+      end_headers: false,
+      end_stream: true,
+      stream: 1,
+    },
+    Frame.Continuation{block: <<0x86>>, end_headers: true, stream: 3}
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "a frame in the middle of a header block closes the connection"
+  frames = [
+    Frame.Headers{
+      block: <<0x82>>,
+      end_headers: false,
+      end_stream: true,
+      stream: 1,
+    },
+    Frame.Ping{ack: false, data: <<1, 2, 3, 4, 5, 6, 7, 8>>}
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "a header block that does not decode closes the connection"
+  frame = Frame.Headers{
+    block: <<0x80>>,
+    end_headers: true,
+    end_stream: true,
+    stream: 1,
+  }
+  (_, events, sent) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [closed_event(ErrorCode.CompressionError)]
+  assert sent == [goaway(ErrorCode.CompressionError, 0)]
+end
+
+test "a request on an even stream closes the connection"
+  frame = head_frame(2, get_fields(), true)
+  (_, events, _) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "a malformed request gets RST_STREAM and no event"
+  fields = [(":method", "GET"), (":scheme", "https")]
+  (conn, events, sent) = exchange(
+    open_server(Settings{}),
+    [head_frame(1, fields, true)],
+  )
+
+  assert events.empty?()
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+  assert conn.open_streams() == 0
+  assert conn.accepted_stream == 0
+end
+
+test "a request with headers over the limit gets RST_STREAM and no event"
+  settings = Settings{max_header_list_size: 100}
+  (conn, events, sent) = exchange(
+    open_server(settings),
+    [head_frame(1, get_fields(), true)],
+  )
+
+  assert events.empty?()
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+  assert conn.open_streams() == 0
+end
+
+test "a request that ends short of its content-length gets RST_STREAM"
+  fields = post_fields().append(("content-length", "5"))
+  (_, events, sent) = exchange(
+    open_server(Settings{}),
+    [head_frame(1, fields, true)],
+  )
+
+  assert events.empty?()
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+end
+
+test "an unsupported method is an event, and its body is dropped"
+  fields = [
+    (":method", "PURGE"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com")
+  ]
+  frames = [head_frame(1, fields, false), data_frame(1, <<"body">>, true)]
+  (conn, events, sent) = exchange(open_server(Settings{}), frames)
+  stream = StreamID{value: 1}
+
+  unsupported = Connection.Event.UnsupportedMethod{
+    method: "PURGE",
+    stream: stream,
+  }
+
+  assert events == [unsupported]
+  assert sent == [window_frame(0, 4)]
+  assert conn.open_streams() == 1
+
+  conn = conn.respond(stream, test_response(501, <<>>)).unwrap()
+
+  assert conn.open_streams() == 0
+end
+
+test "a request above the stream limit is refused"
+  settings = Settings{max_concurrent_streams: 1}
+  frames = [
+    head_frame(1, get_fields(), true),
+    head_frame(3, get_fields(), true)
+  ]
+  (conn, events, sent) = exchange(open_server(settings), frames)
+
+  assert events == [get_event(1), end_event(1)]
+  assert sent == [reset_frame(3, ErrorCode.RefusedStream)]
+  assert conn.open_streams() == 1
+  assert conn.accepted_stream == 1
+  assert conn.last_peer_stream == 3
+end
+
+test "the stream limit applies when the peer acknowledges it"
+  settings = Settings{max_concurrent_streams: 0}
+  conn = Connection.new(Connection.Role.Server, settings)
+  (conn, _) = conn.read(PREFACE <> bytes_of([bare_settings()]))
+  (conn, _) = conn.take_output()
+  (conn, events, _) = exchange(conn, [head_frame(1, get_fields(), true)])
+
+  assert events == [get_event(1), end_event(1)]
+
+  frames = [settings_ack(), head_frame(3, get_fields(), true)]
+  (_, events, sent) = exchange(conn, frames)
+
+  assert events.empty?()
+  assert sent == [reset_frame(3, ErrorCode.RefusedStream)]
+end
+
+test "DATA for a stream that never opened closes the connection"
+  frame = data_frame(1, <<"hello">>, false)
+  (_, events, _) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "DATA past the window of the stream resets the stream"
+  settings = Settings{initial_window_size: 4}
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, <<"hello">>, false)
+  ]
+  (conn, events, sent) = exchange(open_server(settings), frames)
+
+  replies = [reset_frame(1, ErrorCode.FlowControlError), window_frame(0, 5)]
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.FlowControlError)]
+  assert sent == replies
+  assert conn.open_streams() == 0
+end
+
+test "DATA past the window of the connection closes the connection"
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, zeros(16384), false),
+    data_frame(1, zeros(16384), false),
+    data_frame(1, zeros(16384), false),
+    data_frame(1, zeros(16384), false)
+  ]
+  conn = open_server(Settings{initial_window_size: 1000000})
+  (_, events) = conn.read(bytes_of(frames))
+
+  assert events.last() == Option.Some(closed_event(ErrorCode.FlowControlError))
+end
+
+test "a body that passes its content-length resets the stream"
+  fields = post_fields().append(("content-length", "3"))
+  frames = [head_frame(1, fields, false), data_frame(1, <<"hello">>, true)]
+  (_, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events.last() == Option.Some(reset_event(1, ErrorCode.ProtocolError))
+  assert sent.first() == Option.Some(reset_frame(1, ErrorCode.ProtocolError))
+end
+
+test "a body that ends short of its content-length resets the stream"
+  fields = post_fields().append(("content-length", "9"))
+  frames = [head_frame(1, fields, false), data_frame(1, <<"hello">>, true)]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+  request = test_request(Method.Post, "/upload", <<>>)
+  request.headers = request.headers.append("content-length", "9")
+  expected = [
+    Connection.Event.Request{head: request, stream: StreamID{value: 1}},
+    data_event(1, <<"hello">>),
+    reset_event(1, ErrorCode.ProtocolError)
+  ]
+
+  assert events == expected
+end
+
+test "a body that matches its content-length ends the stream"
+  fields = post_fields().append(("content-length", "5"))
+  frames = [head_frame(1, fields, false), data_frame(1, <<"hello">>, true)]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events.last() == Option.Some(end_event(1))
+end
+
+test "trailers end the stream and are dropped"
+  frames = [
+    head_frame(1, post_fields(), false),
+    data_frame(1, <<"hello">>, false),
+    head_frame(1, [("checksum", "abc")], true)
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), data_event(1, <<"hello">>), end_event(1)]
+end
+
+test "trailers that do not end the stream reset it"
+  frames = [
+    head_frame(1, post_fields(), false),
+    head_frame(1, [("checksum", "abc")], false)
+  ]
+  (_, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.ProtocolError)]
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+end
+
+test "frames after the end of a request reset the stream"
+  frames = [head_frame(1, get_fields(), true), data_frame(1, <<"late">>, false)]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+  late = reset_event(1, ErrorCode.StreamClosed)
+
+  assert events == [get_event(1), end_event(1), late]
+end
+
+test "a RST_STREAM from the peer is a Reset event"
+  frames = [
+    head_frame(1, post_fields(), false),
+    reset_frame(1, ErrorCode.Cancel)
+  ]
+  (conn, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.Cancel)]
+  assert sent.empty?()
+  assert conn.open_streams() == 0
+end
+
+test "a RST_STREAM for a stream that never opened closes the connection"
+  frame = reset_frame(1, ErrorCode.Cancel)
+  (_, events, _) = exchange(open_server(Settings{}), [frame])
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "frames for a stream that is gone are dropped"
+  frames = [
+    head_frame(1, post_fields(), false),
+    reset_frame(1, ErrorCode.Cancel),
+    data_frame(1, <<"late">>, false),
+    head_frame(1, [("checksum", "abc")], true),
+    reset_frame(1, ErrorCode.Cancel),
+    window_frame(1, 10)
+  ]
+  (conn, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.Cancel)]
+  assert sent == [window_frame(0, 4)]
+  assert not conn.closed
+end
+
+test "a PRIORITY frame is read and dropped"
+  frame = Frame.Priority{payload: <<0, 0, 0, 0, 16>>, stream: 5}
+  (conn, events, sent) = exchange(open_server(Settings{}), [frame])
+
+  assert events.empty?()
+  assert sent.empty?()
+  assert not conn.closed
+end
+
+test "a PRIORITY frame of the wrong size gets RST_STREAM"
+  frame = Frame.Priority{payload: <<0, 0, 0, 0>>, stream: 5}
+  (conn, events, sent) = exchange(open_server(Settings{}), [frame])
+
+  assert events.empty?()
+  assert sent == [reset_frame(5, ErrorCode.FrameSizeError)]
+  assert not conn.closed
+end
+
+test "a WINDOW_UPDATE of zero for a stream resets the stream"
+  frames = [head_frame(1, post_fields(), false), window_frame(1, 0)]
+  (_, events, sent) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.ProtocolError)]
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+end
+
+test "a stream window past the largest size resets the stream"
+  frames = [head_frame(1, post_fields(), false), window_frame(1, 2147483647)]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events == [post_event(1), reset_event(1, ErrorCode.FlowControlError)]
+end
+
+test "a WINDOW_UPDATE for a stream that never opened closes the connection"
+  (_, events, _) = exchange(open_server(Settings{}), [window_frame(1, 10)])
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "a response arrives as a Response event, Data events, and an End event"
+  frames = [
+    head_frame(1, [(":status", "200"), ("content-type", "text/plain")], false),
+    data_frame(1, <<"hello">>, true)
+  ]
+  (conn, events, sent) = exchange(waiting_client(), frames)
+  response = test_response(200, <<>>)
+  response.headers = response.headers.append("content-type", "text/plain")
+  expected = [
+    Connection.Event.Response{head: response, stream: StreamID{value: 1}},
+    data_event(1, <<"hello">>),
+    end_event(1)
+  ]
+
+  assert events == expected
+  assert sent == [window_frame(0, 5)]
+  assert conn.open_streams() == 0
+end
+
+test "a response with a 1xx status is dropped"
+  frames = [
+    head_frame(1, [(":status", "103")], false),
+    head_frame(1, [(":status", "204")], true)
+  ]
+  (_, events, _) = exchange(waiting_client(), frames)
+  response = test_response(204, <<>>)
+  head = Connection.Event.Response{head: response, stream: StreamID{value: 1}}
+
+  assert events == [head, end_event(1)]
+end
+
+test "a 1xx response that ends the stream resets it"
+  frames = [head_frame(1, [(":status", "100")], true)]
+  (_, events, _) = exchange(waiting_client(), frames)
+
+  assert events == [reset_event(1, ErrorCode.ProtocolError)]
+end
+
+test "a malformed response resets the stream"
+  frames = [head_frame(1, [("content-type", "text/plain")], true)]
+  (conn, events, sent) = exchange(waiting_client(), frames)
+
+  assert events == [reset_event(1, ErrorCode.ProtocolError)]
+  assert sent == [reset_frame(1, ErrorCode.ProtocolError)]
+  assert conn.open_streams() == 0
+end
+
+test "a response for a stream that never opened closes the connection"
+  frames = [head_frame(3, [(":status", "200")], true)]
+  (_, events, _) = exchange(waiting_client(), frames)
+
+  assert events == [closed_event(ErrorCode.ProtocolError)]
+end
+
+test "DATA before the head of a response resets the stream"
+  (_, events, _) = exchange(waiting_client(), [data_frame(1, <<"x">>, false)])
+
+  assert events == [reset_event(1, ErrorCode.ProtocolError)]
+end
+
+test "the response to a HEAD request can declare a length and have no body"
+  request = test_request(Method.Head, "/", <<>>)
+  (conn, _) = open_client(Settings{}).request(request).unwrap()
+  fields = [(":status", "200"), ("content-length", "1234")]
+  (_, events, _) = exchange(conn, [head_frame(1, fields, true)])
+
+  assert events.last() == Option.Some(end_event(1))
+end
+
+test "a 304 response can declare a length and have no body"
+  fields = [(":status", "304"), ("content-length", "1234")]
+  (_, events, _) = exchange(waiting_client(), [head_frame(1, fields, true)])
+
+  assert events.last() == Option.Some(end_event(1))
+end
+
+test "a GOAWAY resets the streams that the server did not process"
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, _) = waiting_client().request(request).unwrap()
+  (conn, events, _) = exchange(conn, [goaway(ErrorCode.NoError, 1)])
+
+  assert events == [reset_event(3, ErrorCode.RefusedStream)]
+  assert conn.open_streams() == 1
+  assert not conn.closed
+  assert conn.request(request).err() == Option.Some(Error.GoingAway)
+
+  frames = [head_frame(1, [(":status", "204")], true)]
+  (conn, events, _) = exchange(conn, frames)
+
+  assert events.last() == Option.Some(closed_event(ErrorCode.NoError))
+  assert conn.closed
+end
+
+test "a GOAWAY with an error resets the refused streams and then closes"
+  (_, events, _) = exchange(
+    waiting_client(),
+    [goaway(ErrorCode.EnhanceYourCalm, 0)],
+  )
+
+  refused = reset_event(1, ErrorCode.RefusedStream)
+
+  assert events == [refused, closed_event(ErrorCode.EnhanceYourCalm)]
+end
+
+test "a stream that the peer opens and resets counts as a rapid reset"
+  frames = [
+    head_frame(1, get_fields(), true),
+    reset_frame(1, ErrorCode.Cancel),
+    head_frame(3, get_fields(), true),
+    reset_frame(3, ErrorCode.Cancel)
+  ]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+
+  assert conn.rapid_resets == 2
+  assert not conn.closed
+end
+
+test "too many rapid resets close the connection"
+  conn = open_server(Settings{})
+  conn.rapid_resets = MAX_RAPID_RESETS - 1
+  first = [head_frame(1, get_fields(), true), reset_frame(1, ErrorCode.Cancel)]
+  (conn, events, _) = exchange(conn, first)
+
+  assert events ==
+    [get_event(1), end_event(1), reset_event(1, ErrorCode.Cancel)]
+  assert not conn.closed
+
+  second = [head_frame(3, get_fields(), true), reset_frame(3, ErrorCode.Cancel)]
+  (conn, events, sent) = exchange(conn, second)
+
+  assert events.last() == Option.Some(closed_event(ErrorCode.EnhanceYourCalm))
+  assert sent == [goaway(ErrorCode.EnhanceYourCalm, 3)]
+  assert conn.closed
+end
+
+test "a stream that ends in the usual way takes one rapid reset back"
+  conn = open_server(Settings{})
+  conn.rapid_resets = 5
+  (conn, _, _) = exchange(conn, [head_frame(1, get_fields(), true)])
+  conn = conn.respond(StreamID{value: 1}, test_response(204, <<>>)).unwrap()
+
+  assert conn.rapid_resets == 4
+end
+
+test "a reset after the response started is not a rapid reset"
+  small = Frame.Settings{ack: false, values: [(4, 1)]}
+  frames = [small, head_frame(1, get_fields(), true)]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  response = test_response(200, <<"hello">>)
+  conn = conn.respond(StreamID{value: 1}, response).unwrap()
+  (conn, events, _) = exchange(conn, [reset_frame(1, ErrorCode.Cancel)])
+
+  assert events.empty?()
+  assert conn.rapid_resets == 0
+  assert conn.open_streams() == 0
+end
+
+test "a client does not count the resets of the server"
+  (conn, _, _) = exchange(waiting_client(), [reset_frame(1, ErrorCode.Cancel)])
+
+  assert conn.rapid_resets == 0
+end
+
+test "CONTINUATION frames that grow a block past the limit close the connection"
+  settings = Settings{max_header_list_size: 100}
+  frames = [
+    Frame.Headers{
+      block: zeros(60),
+      end_headers: false,
+      end_stream: true,
+      stream: 1,
+    },
+    Frame.Continuation{block: zeros(39), end_headers: false, stream: 1}
+  ]
+  (conn, events, _) = exchange(open_server(settings), frames)
+
+  assert events.empty?()
+  assert not conn.closed
+
+  more = Frame.Continuation{block: <<0>>, end_headers: false, stream: 1}
+  (conn, events, sent) = exchange(conn, [more])
+
+  assert events == [closed_event(ErrorCode.EnhanceYourCalm)]
+  assert sent == [goaway(ErrorCode.EnhanceYourCalm, 0)]
+  assert conn.closed
+end
+
+test "empty CONTINUATION frames also count against the limit"
+  settings = Settings{max_header_list_size: 3}
+  empty = Frame.Continuation{block: <<>>, end_headers: false, stream: 1}
+  frames = [
+    Frame.Headers{block: <<>>, end_headers: false, end_stream: true, stream: 1},
+    empty,
+    empty,
+    empty
+  ]
+  (conn, events, _) = exchange(open_server(settings), frames)
+
+  assert events.empty?()
+  assert not conn.closed
+
+  (_, events, _) = exchange(conn, [empty])
+
+  assert events == [closed_event(ErrorCode.EnhanceYourCalm)]
+end
+
+test "a new initial window size changes the window of open streams"
+  frames = [
+    head_frame(1, post_fields(), false),
+    Frame.Settings{ack: false, values: [(4, 100)]}
+  ]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+
+  assert conn.streams.get(1).unwrap().send_window.size == 100
+
+  grow = Frame.Settings{ack: false, values: [(4, 65635)]}
+  (conn, _, _) = exchange(conn, [grow])
+
+  assert conn.streams.get(1).unwrap().send_window.size == 65635
+end
+
+test "an initial window size that overflows a stream closes the connection"
+  frames = [
+    head_frame(1, post_fields(), false),
+    window_frame(1, 2147400000),
+    Frame.Settings{ack: false, values: [(4, 2147483647)]}
+  ]
+  (_, events, _) = exchange(open_server(Settings{}), frames)
+
+  assert events.last() == Option.Some(closed_event(ErrorCode.FlowControlError))
+end
+
+test "the initial window of this end reaches open streams at the acknowledgment"
+  settings = Settings{initial_window_size: 100}
+  conn = Connection.new(Connection.Role.Server, settings)
+  frames = [bare_settings(), head_frame(1, post_fields(), false)]
+  (conn, _) = conn.read(PREFACE <> bytes_of(frames))
+
+  assert conn.streams.get(1).unwrap().receive_window.size == 65535
+
+  (conn, _) = conn.read(bytes_of([settings_ack()]))
+
+  assert conn.streams.get(1).unwrap().receive_window.size == 100
+end

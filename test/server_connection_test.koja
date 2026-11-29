@@ -1,0 +1,139 @@
+alias HTTP.Method
+
+# A pair with one request of the client read by the server, and the
+# stream of the request. The events are taken.
+priv fn pair_with_request(method: Method, body: Binary)
+  -> (Pair, StreamID) ! Test.Failure
+
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(method, "/upload", body)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  (pair, _, _) = pair.pump().take_events()
+  (pair, stream)
+end
+
+test "a new server connection holds its settings"
+  (_, output) = ServerConnection.new(Settings{}).take_output()
+
+  assert frames_in(output).length() == 1
+end
+
+test "a server reads a request as its own events"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Post, "/upload", <<"hello">>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  (pair, _, events) = pair.pump().take_events()
+  head = test_request(Method.Post, "/upload", <<>>)
+  head.headers = head.headers.append("content-length", "5")
+  expected = [
+    ServerConnection.Event.Request{head: head, stream: stream},
+    ServerConnection.Event.Data{data: <<"hello">>, stream: stream},
+    ServerConnection.Event.End(stream)
+  ]
+
+  assert events == expected
+  assert pair.server.open_streams() == 1
+end
+
+test "a server reports a method that is not in Method"
+  conn = ServerConnection.new(Settings{})
+  fields = [
+    (":method", "PURGE"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com")
+  ]
+  frames = [bare_settings(), head_frame(1, fields, true)]
+  (conn, events) = conn.read(PREFACE <> bytes_of(frames))
+  stream = StreamID{value: 1}
+
+  unsupported = ServerConnection.Event.UnsupportedMethod{
+    method: "PURGE",
+    stream: stream,
+  }
+
+  assert events == [unsupported]
+
+  conn = try Test.require(conn.respond(stream, test_response(501, <<>>)))
+
+  assert conn.open_streams() == 0
+end
+
+test "respond ends the stream of a request"
+  (pair, stream) = try pair_with_request(Method.Get, <<>>)
+  response = test_response(204, <<>>)
+  pair.server = try Test.require(pair.server.respond(stream, response))
+
+  assert pair.server.open_streams() == 0
+
+  (pair, events, _) = pair.pump().take_events()
+
+  assert events.length() == 2
+  assert pair.client.open_streams() == 0
+end
+
+test "respond fails for a stream that is not open"
+  (pair, stream) = try pair_with_request(Method.Get, <<>>)
+  response = test_response(204, <<>>)
+  server = try Test.require(pair.server.respond(stream, response))
+  other = StreamID{value: 99}
+
+  assert server.respond(stream, response).err() ==
+    Option.Some(Error.StreamClosed)
+  assert server.respond(other, response).err() ==
+    Option.Some(Error.StreamClosed)
+end
+
+test "a server gets a Pong event for its ping"
+  pair = Pair.new(Settings{}, Settings{})
+  pair.server = pair.server.ping()
+  (_, _, events) = pair.pump().take_events()
+
+  assert events == [ServerConnection.Event.Pong]
+end
+
+test "reset cancels a request, and the client gets a Reset event"
+  (pair, stream) = try pair_with_request(Method.Get, <<>>)
+  pair.server = pair.server.reset(stream, ErrorCode.RefusedStream)
+  (pair, client_events, server_events) = pair.pump().take_events()
+
+  reset = ClientConnection.Event.Reset{
+    code: ErrorCode.RefusedStream,
+    stream: stream,
+  }
+
+  assert client_events == [reset]
+  assert server_events.empty?()
+  assert pair.server.open_streams() == 0
+end
+
+test "shut_down lets an open request end and then closes"
+  (pair, stream) = try pair_with_request(Method.Get, <<>>)
+  pair.server = pair.server.shut_down()
+  (pair, client_events, server_events) = pair.pump().take_events()
+  request = test_request(Method.Get, "/", <<>>)
+
+  assert client_events.empty?()
+  assert server_events.empty?()
+  assert pair.client.request(request).err() == Option.Some(Error.GoingAway)
+
+  response = test_response(204, <<>>)
+  pair.server = try Test.require(pair.server.respond(stream, response))
+  (_, client_events, server_events) = pair.pump().take_events()
+
+  assert client_events.last() ==
+    Option.Some(ClientConnection.Event.Closed(ErrorCode.NoError))
+  assert server_events == [ServerConnection.Event.Closed(ErrorCode.NoError)]
+end
+
+test "a server gets a Closed event for bytes that are not HTTP/2"
+  conn = ServerConnection.new(Settings{})
+  (conn, _) = conn.take_output()
+  (conn, events) = conn.read(<<"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n">>)
+  (_, output) = conn.take_output()
+
+  assert events == [ServerConnection.Event.Closed(ErrorCode.ProtocolError)]
+  assert frames_in(output) == [goaway(ErrorCode.ProtocolError, 0)]
+end

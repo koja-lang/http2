@@ -1,0 +1,12 @@
+# What `HPACK.Table.find` found for a field. `Exact` is the index of
+# an entry with the same name and the same value. `Name` is the index
+# of an entry with the same name. `None` means no entry has the name.
+#
+# Public only because `HPACK.Table.find` returns it. Not for callers
+# to use.
+@doc false
+enum HPACK.Match
+  Exact(Int)
+  Name(Int)
+  None
+end

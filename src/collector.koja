@@ -1,0 +1,122 @@
+@doc """
+Builds complete messages from the events of one connection. A
+connection reports a message as a head, then `Data` events, then an
+`End` event. An owner that wants the whole message gives those to a
+collector.
+
+`T` is `HTTP.Request` for a server and `HTTP.Response` for a client.
+
+```
+collector = Collector.new(1048576)
+
+collector = try collector.start(stream, head)
+collector = try collector.append(stream, data)
+(collector, message) = collector.finish(stream)
+```
+
+| Event                 | The owner calls                    |
+| --------------------- | ---------------------------------- |
+| `Request`, `Response` | `start` with the head              |
+| `Data`                | `append` with its `data`           |
+| `End`                 | `finish`, which gives the message  |
+| `Reset`               | `discard`                          |
+
+`max_body_bytes` caps the body of each message. `start` and `append`
+fail with `Collector.Error.BodyTooLarge` when a body passes it. The
+owner then resets the stream or answers 413, and calls `discard`.
+
+A collector holds no entry for a stream that it did not `start`, so
+`append`, `finish`, and `discard` for such a stream change nothing.
+"""
+struct Collector<T: Collector.Message>
+  # The unfinished messages by stream. Not for callers to use.
+  entries: Map<StreamID, Collector.Entry<T>> = [:]
+  max_body_bytes: Int
+
+  @doc """
+  Adds `data` to the body of the message on `stream`.
+
+  Fails with `Collector.Error.BodyTooLarge` when the body becomes
+  larger than `max_body_bytes`. A failed call returns no collector, so
+  the entry stays until `discard`.
+  """
+  fn append(self, stream: StreamID, data: Binary)
+    -> Collector<T> ! Collector.Error
+
+    match self.entries.get(stream)
+      Option.Some(entry) ->
+        size = entry.size + data.byte_size()
+
+        if size > self.max_body_bytes
+          fail Collector.Error.BodyTooLarge
+        end
+
+        entry.pieces = entry.pieces.append(data)
+        entry.size = size
+        self.entries = self.entries.put(stream, entry)
+
+      Option.None ->
+        ()
+    end
+
+    self
+  end
+
+  @doc """
+  Drops the entry for `stream`. The owner calls it for a `Reset`
+  event, and after `append` fails.
+  """
+  fn discard(self, stream: StreamID) -> Collector<T>
+    self.entries = self.entries.remove(stream)
+    self
+  end
+
+  @doc """
+  Ends the message on `stream` and drops its entry. Returns the head
+  with the whole body, or `Option.None` when the collector holds no
+  entry for the stream.
+  """
+  fn finish(self, stream: StreamID) -> (Collector<T>, Option<T>)
+    match self.entries.get(stream)
+      Option.Some(entry) ->
+        body = <<>>
+
+        for piece in entry.pieces
+          body = body <> piece
+        end
+
+        self.entries = self.entries.remove(stream)
+        (self, Option.Some(entry.head.with_body(body)))
+
+      Option.None ->
+        (self, Option.None)
+    end
+  end
+
+  @doc """
+  Returns a collector with no entries. `max_body_bytes` is the largest
+  body that it builds.
+  """
+  fn new(max_body_bytes: Int) -> Collector<T>
+    Collector{max_body_bytes: max_body_bytes}
+  end
+
+  @doc """
+  Starts the message on `stream` with its head. A second `start` for
+  the same stream replaces the first.
+
+  Fails with `Collector.Error.BodyTooLarge` when the `content-length`
+  of the head is larger than `max_body_bytes`. The collector then
+  holds no entry for the stream.
+  """
+  fn start(self, stream: StreamID, head: T) -> Collector<T> ! Collector.Error
+    match head.declared_length()
+      Option.Some(length) when length > self.max_body_bytes ->
+        fail Collector.Error.BodyTooLarge
+      _ -> ()
+    end
+
+    self.entries = self.entries.put(stream, Collector.Entry{head: head})
+    self
+  end
+end

@@ -1,0 +1,17 @@
+@doc """
+One header field, as HPACK carries it. The name and the value are
+bytes, because HPACK does not require text.
+"""
+struct HPACK.Field
+  name: Binary
+  value: Binary
+
+  @doc """
+  Returns the size of the field in a table and in a header list, as
+  RFC 7541 section 4.1 defines it. It is the bytes of the name and
+  the value plus 32.
+  """
+  fn size(self) -> Int
+    self.name.byte_size() + self.value.byte_size() + 32
+  end
+end

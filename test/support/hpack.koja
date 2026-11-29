@@ -1,0 +1,12 @@
+# Makes the header fields of a test from pairs of name and value.
+priv fn hpack_fields(pairs: List<(String, String)>) -> List<HPACK.Field>
+  pairs.map(fn (pair: (String, String)) -> HPACK.Field
+    (name, value) = pair
+    HPACK.Field{name: name.to_binary(), value: value.to_binary()}
+  end)
+end
+
+# Turns hex text into bytes.
+priv fn hex(text: String) -> Binary
+  Base.decode16(text).unwrap()
+end

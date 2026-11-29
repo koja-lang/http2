@@ -1,0 +1,26 @@
+alias HTTP.Response
+
+@doc """
+What `ClientConnection.read` reports.
+
+- `Closed` says that the connection ended, with the reason. No more
+  events come.
+- `Data` carries `data`, a piece of the body of the response on
+  `stream`.
+- `End` says that the response on a stream is complete.
+- `Pong` says that the peer answered a `ping`.
+- `Reset` says that `stream` ended early, and `code` is the reason.
+  No more events come for the stream. A stream that ends with
+  `RefusedStream` was not processed, so its request is safe to send
+  again.
+- `Response` carries the `head` of the response on `stream`, with an
+  empty body. The body follows as `Data` events.
+"""
+enum ClientConnection.Event
+  Closed(ErrorCode)
+  Data{data: Binary, stream: StreamID}
+  End(StreamID)
+  Pong
+  Reset{code: ErrorCode, stream: StreamID}
+  Response{head: Response, stream: StreamID}
+end

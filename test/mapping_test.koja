@@ -1,0 +1,463 @@
+alias HTTP.Method
+
+# What `Mapping.request` gives for the pseudo headers of a `GET`
+# request and more fields after them.
+priv fn map_request(more: List<(String, String)>)
+  -> Result<HTTP.Request, Mapping.Rejection>
+
+  Mapping.request(hpack_fields(get_fields().concat(more)))
+end
+
+# The rejection, if any, that `Mapping.request` gives for a list of
+# pairs of name and value.
+priv fn request_rejection(pairs: List<(String, String)>)
+  -> Option<Mapping.Rejection>
+
+  Mapping.request(hpack_fields(pairs)).err()
+end
+
+# The rejection, if any, that `Mapping.response` gives for a list of
+# pairs of name and value.
+priv fn response_rejection(pairs: List<(String, String)>)
+  -> Option<Mapping.Rejection>
+
+  Mapping.response(hpack_fields(pairs)).err()
+end
+
+priv fn malformed -> Option<Mapping.Rejection>
+  Option.Some(Mapping.Rejection.Malformed)
+end
+
+test "the pseudo headers of a request become its method and its URI"
+  request = try Test.require(map_request([]))
+
+  assert request == test_request(Method.Get, "/", <<>>)
+  assert request.uri.scheme == Option.Some("https")
+  assert request.uri.host == Option.Some("example.com")
+  assert request.uri.port == Option.Some(443)
+  assert request.uri.path == "/"
+end
+
+test "a port in the authority becomes the port of the URI"
+  fields = [
+    (":method", "GET"),
+    (":scheme", "http"),
+    (":path", "/"),
+    (":authority", "example.com:8080")
+  ]
+  request = try Test.require(Mapping.request(hpack_fields(fields)))
+
+  assert request.uri.host == Option.Some("example.com")
+  assert request.uri.port == Option.Some(8080)
+end
+
+test "the path splits into a path and a query at the first question mark"
+  fields = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/search?q=a?b&tag[]=c"),
+    (":authority", "example.com")
+  ]
+  request = try Test.require(Mapping.request(hpack_fields(fields)))
+
+  assert request.uri.path == "/search"
+  assert request.uri.query == Option.Some("q=a?b&tag[]=c")
+end
+
+test "the headers of a request keep their order"
+  more = [("accept", "*/*"), ("x-one", "1"), ("accept", "text/html")]
+  request = try Test.require(map_request(more))
+
+  assert request.headers.entries.length() == 3
+  assert request.headers.get_all("accept") == ["*/*", "text/html"]
+  assert request.headers.get("x-one") == Option.Some("1")
+end
+
+test "the pieces of a cookie header are joined"
+  more = [("cookie", "a=1"), ("accept", "*/*"), ("cookie", "b=2")]
+  request = try Test.require(map_request(more))
+
+  assert request.headers.get_all("cookie") == ["a=1; b=2"]
+end
+
+test "the host header names the host when the authority is absent"
+  fields = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    ("host", "example.com:8443")
+  ]
+  request = try Test.require(Mapping.request(hpack_fields(fields)))
+
+  assert request.uri.host == Option.Some("example.com")
+  assert request.uri.port == Option.Some(8443)
+end
+
+test "a request with no host has no host in its URI"
+  fields = [(":method", "GET"), (":scheme", "https"), (":path", "/")]
+  request = try Test.require(Mapping.request(hpack_fields(fields)))
+
+  assert request.uri.host == Option.None
+  assert request.uri.port == Option.None
+end
+
+test "a request without a required pseudo header is malformed"
+  no_method = [(":scheme", "https"), (":path", "/")]
+  no_scheme = [(":method", "GET"), (":path", "/")]
+  no_path = [(":method", "GET"), (":scheme", "https")]
+  empty_path = [(":method", "GET"), (":scheme", "https"), (":path", "")]
+  empty_method = [(":method", ""), (":scheme", "https"), (":path", "/")]
+
+  assert request_rejection(no_method) == malformed()
+  assert request_rejection(no_scheme) == malformed()
+  assert request_rejection(no_path) == malformed()
+  assert request_rejection(empty_path) == malformed()
+  assert request_rejection(empty_method) == malformed()
+end
+
+test "a pseudo header that appears two times is malformed"
+  assert map_request([(":method", "GET")]).err() == malformed()
+  assert map_request([(":path", "/other")]).err() == malformed()
+end
+
+test "a pseudo header that RFC 9113 does not define is malformed"
+  assert map_request([(":version", "2")]).err() == malformed()
+end
+
+test "a response pseudo header in a request is malformed"
+  assert map_request([(":status", "200")]).err() == malformed()
+end
+
+test "a pseudo header after a header is malformed"
+  fields = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    ("accept", "*/*"),
+    (":path", "/")
+  ]
+
+  assert request_rejection(fields) == malformed()
+end
+
+test "a header name with an uppercase letter is malformed"
+  assert map_request([("Accept", "*/*")]).err() == malformed()
+end
+
+test "a header name that is empty or has a space is malformed"
+  assert map_request([("", "value")]).err() == malformed()
+  assert map_request([("x one", "value")]).err() == malformed()
+  assert map_request([("x:one", "value")]).err() == malformed()
+end
+
+test "a header that belongs to one HTTP/1.1 connection is malformed"
+  assert map_request([("connection", "close")]).err() == malformed()
+  assert map_request([("keep-alive", "timeout=5")]).err() == malformed()
+  assert map_request([("proxy-connection", "close")]).err() == malformed()
+  assert map_request([("transfer-encoding", "chunked")]).err() == malformed()
+  assert map_request([("upgrade", "websocket")]).err() == malformed()
+end
+
+test "te can only say trailers"
+  assert map_request([("te", "gzip")]).err() == malformed()
+  assert map_request([("te", "trailers")]).ok?()
+end
+
+test "a header value with a line break or an outer space is malformed"
+  assert map_request([("x-one", "a\r\nb")]).err() == malformed()
+  assert map_request([("x-one", "a\nb")]).err() == malformed()
+  assert map_request([("x-one", " a")]).err() == malformed()
+  assert map_request([("x-one", "a\t")]).err() == malformed()
+  assert map_request([("x-one", "a b")]).ok?()
+end
+
+test "a header value that is not UTF-8 is malformed"
+  field = HPACK.Field{name: <<"x-one">>, value: <<0xff, 0xfe>>}
+  fields = hpack_fields(get_fields()).append(field)
+
+  assert Mapping.request(fields).err() == malformed()
+end
+
+test "a content-length that is not one number is malformed"
+  two = [("content-length", "5"), ("content-length", "6")]
+  same = [("content-length", "5"), ("content-length", "5")]
+
+  assert map_request([("content-length", "abc")]).err() == malformed()
+  assert map_request([("content-length", "-5")]).err() == malformed()
+  assert map_request([("content-length", "")]).err() == malformed()
+  assert map_request(two).err() == malformed()
+  assert map_request(same).ok?()
+end
+
+test "a method that is not in Method is an unsupported method"
+  fields = [
+    (":method", "PURGE"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com")
+  ]
+  unsupported = Mapping.Rejection.UnsupportedMethod("PURGE")
+
+  assert request_rejection(fields) == Option.Some(unsupported)
+end
+
+test "a malformed request with an unknown method is malformed"
+  fields = [(":method", "PURGE"), (":scheme", "https")]
+
+  assert request_rejection(fields) == malformed()
+end
+
+test "a CONNECT request has only an authority"
+  fields = [(":method", "CONNECT"), (":authority", "example.com:443")]
+  request = try Test.require(Mapping.request(hpack_fields(fields)))
+
+  assert request.method == Method.Connect
+  assert request.uri.host == Option.Some("example.com")
+  assert request.uri.port == Option.Some(443)
+  assert request.uri.scheme == Option.None
+end
+
+test "a CONNECT request with a path, a scheme, or no port is malformed"
+  with_path = [
+    (":method", "CONNECT"),
+    (":authority", "example.com:443"),
+    (":path", "/")
+  ]
+  with_scheme = [
+    (":method", "CONNECT"),
+    (":authority", "example.com:443"),
+    (":scheme", "https")
+  ]
+  no_port = [(":method", "CONNECT"), (":authority", "example.com")]
+  no_authority = [(":method", "CONNECT")]
+
+  assert request_rejection(with_path) == malformed()
+  assert request_rejection(with_scheme) == malformed()
+  assert request_rejection(no_port) == malformed()
+  assert request_rejection(no_authority) == malformed()
+end
+
+test "only OPTIONS can have an asterisk as its path"
+  options = [(":method", "OPTIONS"), (":scheme", "https"), (":path", "*")]
+  get = [(":method", "GET"), (":scheme", "https"), (":path", "*")]
+  request = try Test.require(Mapping.request(hpack_fields(options)))
+
+  assert request.uri.path == "*"
+  assert request_rejection(get) == malformed()
+end
+
+test "a path that is not a path is malformed"
+  relative = [(":method", "GET"), (":scheme", "https"), (":path", "index")]
+  fragment = [(":method", "GET"), (":scheme", "https"), (":path", "/a#b")]
+  spaced = [(":method", "GET"), (":scheme", "https"), (":path", "/a b")]
+
+  assert request_rejection(relative) == malformed()
+  assert request_rejection(fragment) == malformed()
+  assert request_rejection(spaced) == malformed()
+end
+
+test "an authority that is not a host and a port is malformed"
+  userinfo = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "user@example.com")
+  ]
+  path = [
+    (":method", "GET"),
+    (":scheme", "https"),
+    (":path", "/"),
+    (":authority", "example.com/path")
+  ]
+
+  assert request_rejection(userinfo) == malformed()
+  assert request_rejection(path) == malformed()
+end
+
+test "the status pseudo header becomes the status of a response"
+  fields = [(":status", "404"), ("content-type", "text/plain")]
+  response = try Test.require(Mapping.response(hpack_fields(fields)))
+
+  assert response.status.code == 404
+  assert response.headers.get("content-type") == Option.Some("text/plain")
+  assert response.body == <<>>
+  assert response.version == HTTP.Version.HTTP2
+end
+
+test "a response without a status of three digits is malformed"
+  assert response_rejection([("content-type", "text/plain")]) == malformed()
+  assert response_rejection([(":status", "20")]) == malformed()
+  assert response_rejection([(":status", "2000")]) == malformed()
+  assert response_rejection([(":status", "abc")]) == malformed()
+  assert response_rejection([(":status", "+20")]) == malformed()
+end
+
+test "a request pseudo header in a response is malformed"
+  fields = [(":status", "200"), (":path", "/")]
+
+  assert response_rejection(fields) == malformed()
+end
+
+test "a request becomes four pseudo headers"
+  request = test_request(Method.Get, "/", <<>>)
+  fields = try Test.require(Mapping.request_fields(request))
+  expected = hpack_fields(
+    [
+      (":method", "GET"),
+      (":scheme", "https"),
+      (":authority", "example.com"),
+      (":path", "/")
+    ],
+  )
+
+  assert fields == expected
+end
+
+test "the authority has the port when it is not the default of the scheme"
+  request = test_request(Method.Get, "/", <<>>)
+  request.uri = URI.parse("https://example.com:8443/a?b=1").unwrap()
+  fields = try Test.require(Mapping.request_fields(request))
+  expected = hpack_fields(
+    [
+      (":method", "GET"),
+      (":scheme", "https"),
+      (":authority", "example.com:8443"),
+      (":path", "/a?b=1")
+    ],
+  )
+
+  assert fields == expected
+end
+
+test "an empty path goes on the wire as a slash"
+  request = test_request(Method.Get, "/", <<>>)
+  request.uri.path = ""
+  fields = try Test.require(Mapping.request_fields(request))
+
+  assert fields.get(3) == hpack_fields([(":path", "/")]).get(0)
+end
+
+test "the headers of a request go to lowercase, and HTTP/1.1 headers are left out"
+  request = test_request(Method.Get, "/", <<>>)
+  request.headers =
+    request.headers.append("Accept", "*/*")
+    .append("Host", "other.example")
+    .append("Connection", "keep-alive")
+    .append("Keep-Alive", "timeout=5")
+    .append("Proxy-Connection", "keep-alive")
+    .append("Transfer-Encoding", "chunked")
+    .append("Upgrade", "websocket")
+    .append("TE", "gzip")
+    .append("X-One", "1")
+  fields = try Test.require(Mapping.request_fields(request))
+  expected = hpack_fields(
+    [
+      (":method", "GET"),
+      (":scheme", "https"),
+      (":authority", "example.com"),
+      (":path", "/"),
+      ("accept", "*/*"),
+      ("x-one", "1")
+    ],
+  )
+
+  assert fields == expected
+end
+
+test "a request can send te with trailers"
+  request = test_request(Method.Get, "/", <<>>)
+  request.headers = request.headers.append("TE", "trailers")
+  fields = try Test.require(Mapping.request_fields(request))
+
+  assert fields.length() == 5
+end
+
+test "a request with a body gets a content-length"
+  request = test_request(Method.Post, "/upload", <<"hello">>)
+  fields = try Test.require(Mapping.request_fields(request))
+  length = hpack_fields([("content-length", "5")]).get(0)
+
+  assert fields.last() == length
+end
+
+test "a request whose method expects a body gets a content-length of zero"
+  request = test_request(Method.Put, "/upload", <<>>)
+  fields = try Test.require(Mapping.request_fields(request))
+  length = hpack_fields([("content-length", "0")]).get(0)
+
+  assert fields.last() == length
+end
+
+test "a request keeps the content-length that it has"
+  request = test_request(Method.Post, "/upload", <<"hello">>)
+  request.headers = request.headers.append("Content-Length", "5")
+  fields = try Test.require(Mapping.request_fields(request))
+
+  assert fields.length() == 5
+end
+
+test "a GET request with no body gets no content-length"
+  request = test_request(Method.Get, "/", <<>>)
+  fields = try Test.require(Mapping.request_fields(request))
+
+  assert fields.length() == 4
+end
+
+test "a CONNECT request becomes a method and an authority with a port"
+  request = test_request(Method.Connect, "/", <<>>)
+  fields = try Test.require(Mapping.request_fields(request))
+  expected = hpack_fields(
+    [(":method", "CONNECT"), (":authority", "example.com:443")],
+  )
+
+  assert fields == expected
+end
+
+test "a request with no scheme or no host cannot go on the wire"
+  no_scheme = test_request(Method.Get, "/", <<>>)
+  no_scheme.uri.scheme = Option.None
+  no_host = test_request(Method.Get, "/", <<>>)
+  no_host.uri.host = Option.None
+  connect = test_request(Method.Connect, "/", <<>>)
+  connect.uri.host = Option.None
+
+  scheme_error = Error.InvalidRequest("the request URI has no scheme")
+  host_error = Error.InvalidRequest("the request URI has no host")
+  connect_error = Error.InvalidRequest("a CONNECT request needs a host")
+
+  assert Mapping.request_fields(no_scheme).err() == Option.Some(scheme_error)
+  assert Mapping.request_fields(no_host).err() == Option.Some(host_error)
+  assert Mapping.request_fields(connect).err() == Option.Some(connect_error)
+end
+
+test "a response becomes a status pseudo header and its headers"
+  response = test_response(200, <<"hello">>)
+  response.headers = response.headers.append("Content-Type", "text/plain")
+    .append("Connection", "close")
+  fields = Mapping.response_fields(response)
+  expected = hpack_fields(
+    [
+      (":status", "200"),
+      ("content-type", "text/plain"),
+      ("content-length", "5")
+    ],
+  )
+
+  assert fields == expected
+end
+
+test "a response with no body gets no content-length"
+  fields = Mapping.response_fields(test_response(204, <<>>))
+
+  assert fields == hpack_fields([(":status", "204")])
+end
+
+test "a request goes to fields and back"
+  request = test_request(Method.Post, "/upload?name=a", <<"hello">>)
+  request.headers = request.headers.append("accept", "*/*")
+  fields = try Test.require(Mapping.request_fields(request))
+  back = try Test.require(Mapping.request(fields))
+  expected = test_request(Method.Post, "/upload?name=a", <<>>)
+  expected.headers = request.headers.append("content-length", "5")
+
+  assert back == expected
+end

@@ -1,0 +1,172 @@
+alias HTTP.Response
+
+@doc """
+The server end of one HTTP/2 connection, as a value. It opens no
+socket and reads no clock. Its owner gives it the bytes that arrived,
+and it gives back events and the bytes to send.
+
+```
+conn = ServerConnection.new(Settings{})
+
+(conn, events) = conn.read(bytes)
+conn = try conn.respond(stream, response)
+(conn, output) = conn.take_output()
+# write `output` to the socket
+```
+
+Every function returns the next connection. A new connection already
+holds its settings as output. `read` takes the client preface itself,
+so a server that read `HTTP2.PREFACE` to choose the protocol gives
+those bytes to `read` as well.
+"""
+struct ServerConnection
+  # The state of the connection. Not for callers to use.
+  core: Connection
+
+  @doc """
+  Returns a connection that announces `settings` to the client. A
+  value that the protocol does not allow moves to the nearest value
+  that it does.
+  """
+  fn new(settings: Settings) -> ServerConnection
+    ServerConnection{core: Connection.new(Connection.Role.Server, settings)}
+  end
+
+  @doc """
+  Returns the number of streams that are open. A stream is open from
+  its `Request` or `UnsupportedMethod` event until the response is
+  sent in full, a `Reset` event, or `reset`.
+  """
+  fn open_streams(self) -> Int
+    self.core.open_streams()
+  end
+
+  @doc """
+  Queues a PING frame. A `Pong` event reports the answer. The
+  connection has no clock, so the owner decides how long to wait.
+  """
+  fn ping(self) -> ServerConnection
+    self.core = self.core.ping()
+    self
+  end
+
+  @doc """
+  Takes bytes from the client and returns the events that they
+  caused. Bytes can stop at any point, and the connection keeps a
+  frame that did not arrive in full.
+
+  `read` does not fail. When the client breaks the protocol on one
+  stream, the connection queues RST_STREAM and returns a `Reset`
+  event. A request that the connection rejects before its `Request`
+  event gets RST_STREAM and no event. When the client breaks the
+  connection, it queues GOAWAY and returns a `Closed` event. The owner
+  then writes the output and closes the socket. A closed connection
+  reads no bytes.
+  """
+  fn read(self, bytes: Binary)
+    -> (ServerConnection, List<ServerConnection.Event>)
+
+    (core, events) = self.core.read(bytes)
+    self.core = core
+    (self, ServerConnection.events(events))
+  end
+
+  @doc """
+  Cancels one stream with RST_STREAM. No event comes for the stream
+  after this. A stream that is not open is ignored.
+  """
+  fn reset(self, stream: StreamID, code: ErrorCode) -> ServerConnection
+    self.core = self.core.reset(stream, code)
+    self
+  end
+
+  @doc """
+  Queues a whole response to the request on `stream`, body included.
+  No event comes for the stream after this.
+
+  Header names go to lowercase. The headers that belong to one
+  HTTP/1.1 connection are left out. `content-length` is set from the
+  body when the headers have none and the body has bytes. The
+  connection sends the body as it is, also for a `HEAD` request, so
+  the owner gives that response an empty body.
+
+  The connection cuts the body into DATA frames and holds the bytes
+  that the flow control windows of the client do not cover. They go
+  out as the windows open. When the response is sent in full before
+  the request ended, the connection cancels the rest of the request
+  with `NoError`.
+
+  Fails with:
+
+  - `Error.Closed` when the connection ended.
+  - `Error.StreamClosed` when the stream is not open, or already has
+    a response.
+  """
+  fn respond(self, stream: StreamID, response: Response)
+    -> ServerConnection ! Error
+
+    self.core = try self.core.respond(stream, response)
+    self
+  end
+
+  @doc """
+  Queues a GOAWAY frame with `NoError`. After this, each new request
+  gets RST_STREAM with `RefusedStream`. The streams that are open run
+  to their end. The connection closes when the last of them ends, or
+  at once when none is open, and the next `read` returns
+  `Closed(NoError)`.
+  """
+  fn shut_down(self) -> ServerConnection
+    self.core = self.core.shut_down()
+    self
+  end
+
+  @doc """
+  Returns the bytes to send to the client and clears them. The owner
+  writes them to its socket when it chooses to.
+  """
+  fn take_output(self) -> (ServerConnection, Binary)
+    (core, output) = self.core.take_output()
+    self.core = core
+    (self, output)
+  end
+
+  # Makes the events of a server from the events of the core. The
+  # core of a server reports no response, so that event is left out.
+  priv fn events(events: List<Connection.Event>) -> List<ServerConnection.Event>
+    result: List<ServerConnection.Event> = []
+
+    for event in events
+      match event
+        Connection.Event.Closed(code) ->
+          result = result.append(ServerConnection.Event.Closed(code))
+        Connection.Event.Data{data: data, stream: stream} ->
+          result = result.append(
+            ServerConnection.Event.Data{data: data, stream: stream},
+          )
+        Connection.Event.End(stream) ->
+          result = result.append(ServerConnection.Event.End(stream))
+        Connection.Event.Pong ->
+          result = result.append(ServerConnection.Event.Pong)
+        Connection.Event.Request{head: head, stream: stream} ->
+          result = result.append(
+            ServerConnection.Event.Request{head: head, stream: stream},
+          )
+        Connection.Event.Reset{code: code, stream: stream} ->
+          result = result.append(
+            ServerConnection.Event.Reset{code: code, stream: stream},
+          )
+        Connection.Event.UnsupportedMethod{method: method, stream: stream} ->
+          result = result.append(
+            ServerConnection.Event.UnsupportedMethod{
+              method: method,
+              stream: stream,
+            },
+          )
+        Connection.Event.Response{} -> ()
+      end
+    end
+
+    result
+  end
+end

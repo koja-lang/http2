@@ -1,0 +1,29 @@
+# A header block that is still arriving. A HEADERS frame starts the
+# block, and each CONTINUATION frame adds to it.
+#
+# `end_stream` says that the HEADERS frame also ended the message of
+# the peer. `frames` is the number of CONTINUATION frames so far.
+#
+# Public only because `Connection` holds a block. Not for callers to
+# use.
+@doc false
+struct Connection.Block
+  bytes: Binary
+  end_stream: Bool
+  frames: Int = 0
+  stream: Int
+
+  # Returns the block with the payload of one more CONTINUATION frame.
+  fn grow(self, bytes: Binary) -> Connection.Block
+    self.bytes = self.bytes <> bytes
+    self.frames += 1
+    self
+  end
+
+  # The cost of the block to the connection, which is one for each
+  # byte and one for each CONTINUATION frame. The count of frames
+  # makes a run of empty frames cost something.
+  fn weight(self) -> Int
+    self.bytes.byte_size() + self.frames
+  end
+end

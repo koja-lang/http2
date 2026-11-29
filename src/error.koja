@@ -1,0 +1,34 @@
+@doc """
+Why a connection cannot take a message. `ClientConnection.request`
+and `ServerConnection.respond` fail with one.
+
+`Closed` means the connection is closed. `GoingAway` and
+`StreamsExhausted` mean this connection takes no new streams, so a
+client opens a new connection. `TooManyStreams` means the stream
+limit of the peer is reached, so a client waits or uses another
+connection. `StreamClosed` means the stream is gone or already has
+its response. `InvalidRequest` means the request cannot go on the
+wire, and it carries what was wrong.
+"""
+enum Error
+  Closed
+  GoingAway
+  InvalidRequest(String)
+  StreamClosed
+  StreamsExhausted
+  TooManyStreams
+
+  @doc """
+  Returns a human-readable description of the error.
+  """
+  fn message(self) -> String
+    match self
+      Error.Closed -> "the connection is closed"
+      Error.GoingAway -> "the connection takes no new streams"
+      Error.InvalidRequest(detail) -> "invalid request: " <> detail
+      Error.StreamClosed -> "the stream is closed"
+      Error.StreamsExhausted -> "the connection has no stream numbers left"
+      Error.TooManyStreams -> "the stream limit of the peer is reached"
+    end
+  end
+end

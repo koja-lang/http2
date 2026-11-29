@@ -1,0 +1,92 @@
+# One stream of a connection, which carries one request and its
+# response.
+#
+# - `credit` is the number of body bytes that arrived and that the
+# connection did not yet give back to the peer as window.
+# - `declared` is the `content-length` of the message that the peer
+# sends, when the body must match it.
+# - `head_received` says that the head of the response arrived. Only
+# a client reads it.
+# - `head_sent` says that this end sent the head of its message.
+# - `no_body` says that the request is a `HEAD` request, so the
+# response has no body to compare with its `content-length`.
+# - `pending` is the part of the body that this end did not send yet,
+# because the windows of the peer do not cover it.
+# - `quiet` says that the owner gets no more events for the stream.
+# The connection still reads its frames, and drops the body.
+# - `received` is the number of body bytes that arrived.
+#
+# Public only because a connection holds its streams. Not for callers
+# to use.
+@doc false
+struct Stream
+  credit: Int = 0
+  declared: Option<Int> = Option.None
+  head_received: Bool = false
+  head_sent: Bool = false
+  no_body: Bool = false
+  pending: Binary = <<>>
+  quiet: Bool = false
+  receive_window: Window = Window{}
+  received: Int = 0
+  send_window: Window = Window{}
+  state: Stream.State = Stream.State.Open
+
+  # Records a DATA frame that arrived. `size` is what the frame takes
+  # from the window, and `count` is the number of body bytes in it.
+  fn accept(self, size: Int, count: Int) -> Stream
+    self.credit += size
+    self.receive_window = self.receive_window.consume(size)
+    self.received += count
+    self
+  end
+
+  # Tells if the body that arrived is the size that the head declared.
+  # A head with no `content-length` allows every size.
+  fn complete?(self) -> Bool
+    match self.declared
+      Option.Some(length) -> self.received == length
+      Option.None -> true
+    end
+  end
+
+  # Returns the stream after this end sends the last frame of its
+  # message.
+  fn end_local(self) -> Stream
+    self.state = self.state.end_local()
+    self
+  end
+
+  # Returns the stream after the peer sends the last frame of its
+  # message.
+  fn end_remote(self) -> Stream
+    self.state = self.state.end_remote()
+    self
+  end
+
+  # Returns an open stream with the two windows that the settings
+  # give it.
+  fn new(receive_window: Int, send_window: Int) -> Stream
+    Stream{
+      receive_window: Window{size: receive_window},
+      send_window: Window{size: send_window},
+    }
+  end
+
+  # Tells if the body that arrived is larger than the head declared.
+  fn overrun?(self) -> Bool
+    match self.declared
+      Option.Some(length) -> self.received > length
+      Option.None -> false
+    end
+  end
+
+  # Gives the credit back to the window, and returns the stream with
+  # the number of bytes to put in a WINDOW_UPDATE frame.
+  fn take_credit(self) -> (Stream, Int)
+    credit = self.credit
+    self.credit = 0
+    self.receive_window = self.receive_window.restore(credit)
+    (self, credit)
+  end
+end

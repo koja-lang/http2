@@ -1,0 +1,114 @@
+# A SETTINGS frame with no settings, which is the least that a peer
+# sends first.
+priv fn bare_settings -> Frame
+  Frame.Settings{ack: false, values: []}
+end
+
+# A header block for a list of pairs of name and value. A new encoder
+# makes each block, so the block reads the same on every connection.
+priv fn block_of(pairs: List<(String, String)>) -> Binary
+  (_, block) = HPACK.Encoder{}.encode(hpack_fields(pairs))
+  block
+end
+
+# Returns frames as the bytes that a peer sends.
+priv fn bytes_of(frames: List<Frame>) -> Binary
+  bytes = <<>>
+
+  for frame in frames
+    bytes = bytes <> frame.encode()
+  end
+
+  bytes
+end
+
+# Reads every frame in the output of a connection. Drops the client
+# preface when the output starts with it.
+priv fn frames_in(output: Binary) -> List<Frame>
+  frames: List<Frame> = []
+  position = 0
+
+  if slice_bytes(output, 0, PREFACE.byte_size()) == PREFACE
+    position = PREFACE.byte_size()
+  end
+
+  loop
+    match Frame.decode(output, position, 16777215)
+      Result.Ok(Option.Some((frame, next))) ->
+        frames = frames.append(frame)
+        position = next
+
+      _ ->
+        break
+    end
+  end
+
+  frames
+end
+
+# A GOAWAY frame as a connection sends it.
+priv fn goaway(code: ErrorCode, last_stream: Int) -> Frame
+  Frame.GoAway{code: code, debug: <<>>, last_stream: last_stream}
+end
+
+# A client core after the opening exchange. The server sent its
+# settings and acknowledged those of the client, and the output is
+# empty.
+priv fn open_client(settings: Settings) -> Connection
+  conn = Connection.new(Connection.Role.Client, settings)
+  (conn, _) = conn.read(bytes_of([bare_settings(), settings_ack()]))
+  (conn, _) = conn.take_output()
+  conn
+end
+
+# A server core after the opening exchange. The client sent its
+# preface and its settings and acknowledged those of the server, and
+# the output is empty.
+priv fn open_server(settings: Settings) -> Connection
+  conn = Connection.new(Connection.Role.Server, settings)
+  (conn, _) = conn.read(PREFACE <> bytes_of([bare_settings(), settings_ack()]))
+  (conn, _) = conn.take_output()
+  conn
+end
+
+# Gives bytes to a connection, and returns the connection, its
+# events, and the frames that it sends back.
+priv fn exchange(conn: Connection, frames: List<Frame>)
+  -> (Connection, List<Connection.Event>, List<Frame>)
+
+  (conn, events) = conn.read(bytes_of(frames))
+  (conn, output) = conn.take_output()
+  (conn, events, frames_in(output))
+end
+
+priv fn settings_ack -> Frame
+  Frame.Settings{ack: true, values: []}
+end
+
+# A text of `count` bytes that HPACK does not make smaller. The
+# Huffman code of `<` is longer than a byte, so an encoder sends the
+# text as it is.
+priv fn long_text(count: Int) -> String
+  text = ""
+  size = 0
+
+  while size < count
+    text = text <> "<"
+    size += 1
+  end
+
+  text
+end
+
+# A binary of `count` bytes, each of them zero.
+priv fn zeros(count: Int) -> Binary
+  bytes = <<>>
+  size = 0
+
+  while size < count
+    bytes = bytes <> <<0>>
+    size += 1
+  end
+
+  bytes
+end

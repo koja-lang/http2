@@ -1,0 +1,5 @@
+test "an invalid request says what was wrong"
+  error = Error.InvalidRequest("the uri has no host")
+
+  assert error.message() == "invalid request: the uri has no host"
+end

@@ -1,0 +1,328 @@
+alias HTTP.Method
+
+# The size of each DATA frame in a list of frames, in order.
+priv fn data_sizes(frames: List<Frame>) -> List<Int>
+  sizes: List<Int> = []
+
+  for frame in frames
+    match frame
+      Frame.Data{size: size} -> sizes = sizes.append(size)
+      _ -> ()
+    end
+  end
+
+  sizes
+end
+
+# Tells if the last frame of a list is a DATA frame that ends its
+# stream.
+priv fn ends_with_data?(frames: List<Frame>) -> Bool
+  match frames.last()
+    Option.Some(Frame.Data{end_stream: end_stream}) -> end_stream
+    _ -> false
+  end
+end
+
+# The fields of a header block that a new decoder reads.
+priv fn fields_in(block: Binary) -> List<HPACK.Field>
+  (_, fields) = HPACK.Decoder{}.decode(block, 1000000).unwrap()
+  fields.unwrap()
+end
+
+# The header block of the first frame of a list, which must be a
+# HEADERS frame.
+priv fn first_block(frames: List<Frame>) -> Binary
+  match frames.first()
+    Option.Some(Frame.Headers{block: block}) -> block
+    _ -> Kernel.panic("the first frame is not HEADERS")
+  end
+end
+
+# A client core with one `POST` request of `size` body bytes on
+# stream 1, and the frames that the request put in the output.
+priv fn posting_client(conn: Connection, size: Int) -> (Connection, List<Frame>)
+  request = test_request(Method.Post, "/upload", zeros(size))
+  (conn, _) = conn.request(request).unwrap()
+  (conn, output) = conn.take_output()
+  (conn, frames_in(output))
+end
+
+# A server core with one `GET` request open on stream 1 and an empty
+# output.
+priv fn serving_server -> Connection
+  frame = head_frame(1, get_fields(), true)
+  (conn, _, _) = exchange(open_server(Settings{}), [frame])
+  conn
+end
+
+test "a request with no body is one HEADERS frame that ends the stream"
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, stream) = open_client(Settings{}).request(request).unwrap()
+  (conn, output) = conn.take_output()
+  expected = Frame.Headers{
+    block: block_of(
+      [
+        (":method", "GET"),
+        (":scheme", "https"),
+        (":authority", "example.com"),
+        (":path", "/")
+      ],
+    ),
+    end_headers: true,
+    end_stream: true,
+    stream: 1,
+  }
+
+  assert stream == StreamID{value: 1}
+  assert frames_in(output) == [expected]
+  assert conn.open_streams() == 1
+  assert conn.streams.get(1).unwrap().state == Stream.State.HalfClosedLocal
+end
+
+test "a request with a body is a HEADERS frame and a DATA frame"
+  request = test_request(Method.Post, "/upload", <<"hello">>)
+  (conn, _) = open_client(Settings{}).request(request).unwrap()
+  (_, output) = conn.take_output()
+  sent = frames_in(output)
+  fields = hpack_fields(
+    [
+      (":method", "POST"),
+      (":scheme", "https"),
+      (":authority", "example.com"),
+      (":path", "/upload"),
+      ("content-length", "5")
+    ],
+  )
+
+  assert sent.length() == 2
+  assert fields_in(first_block(sent)) == fields
+  assert sent.last() == Option.Some(data_frame(1, <<"hello">>, true))
+end
+
+test "each request takes the next odd stream"
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, first) = open_client(Settings{}).request(request).unwrap()
+  (conn, second) = conn.request(request).unwrap()
+
+  assert first == StreamID{value: 1}
+  assert second == StreamID{value: 3}
+  assert conn.open_streams() == 2
+end
+
+test "a body is cut into frames of the frame size of the peer"
+  (conn, sent) = posting_client(open_client(Settings{}), 40000)
+
+  assert data_sizes(sent) == [16384, 16384, 7232]
+  assert ends_with_data?(sent)
+  assert conn.send_window.size == 25535
+end
+
+test "a larger frame size of the peer gives larger frames"
+  larger = Frame.Settings{ack: false, values: [(5, 32768)]}
+  (conn, _, _) = exchange(open_client(Settings{}), [larger])
+  (_, sent) = posting_client(conn, 40000)
+
+  assert data_sizes(sent) == [32768, 7232]
+end
+
+test "a body waits for the window of the connection"
+  (conn, sent) = posting_client(open_client(Settings{}), 70000)
+
+  assert data_sizes(sent) == [16384, 16384, 16384, 16383]
+  assert not ends_with_data?(sent)
+  assert conn.send_window.size == 0
+  assert conn.streams.get(1).unwrap().pending.byte_size() == 4465
+
+  stream_window = Frame.WindowUpdate{increment: 10000, stream: 1}
+  (conn, _, sent) = exchange(conn, [stream_window])
+
+  assert sent.empty?()
+
+  some = Frame.WindowUpdate{increment: 3000, stream: 0}
+  (conn, _, sent) = exchange(conn, [some])
+
+  assert data_sizes(sent) == [3000]
+  assert not ends_with_data?(sent)
+
+  rest = Frame.WindowUpdate{increment: 10000, stream: 0}
+  (conn, _, sent) = exchange(conn, [rest])
+
+  assert data_sizes(sent) == [1465]
+  assert ends_with_data?(sent)
+  assert conn.streams.get(1).unwrap().state == Stream.State.HalfClosedLocal
+  assert conn.send_window.size == 8535
+end
+
+test "a body waits for the window of its stream"
+  small = Frame.Settings{ack: false, values: [(4, 100)]}
+  (conn, _, _) = exchange(open_client(Settings{}), [small])
+  (conn, sent) = posting_client(conn, 250)
+
+  assert data_sizes(sent) == [100]
+
+  update = Frame.WindowUpdate{increment: 100, stream: 1}
+  (conn, _, sent) = exchange(conn, [update])
+
+  assert data_sizes(sent) == [100]
+  assert not ends_with_data?(sent)
+
+  (_, _, sent) = exchange(conn, [update])
+
+  assert data_sizes(sent) == [50]
+  assert ends_with_data?(sent)
+end
+
+test "a larger initial window of the peer lets a held body go"
+  none = Frame.Settings{ack: false, values: [(4, 0)]}
+  (conn, _, _) = exchange(open_client(Settings{}), [none])
+  (conn, sent) = posting_client(conn, 250)
+
+  assert data_sizes(sent).empty?()
+
+  more = Frame.Settings{ack: false, values: [(4, 1000)]}
+  (_, _, sent) = exchange(conn, [more])
+
+  assert sent.first() == Option.Some(settings_ack())
+  assert data_sizes(sent) == [250]
+  assert ends_with_data?(sent)
+end
+
+test "the oldest stream gets the window of the connection first"
+  (conn, _) = posting_client(open_client(Settings{}), 65535)
+  (conn, sent) = posting_client(conn, 100)
+  request = test_request(Method.Post, "/upload", zeros(100))
+  (conn, _) = conn.request(request).unwrap()
+  (conn, _) = conn.take_output()
+
+  assert data_sizes(sent).empty?()
+
+  update = Frame.WindowUpdate{increment: 150, stream: 0}
+  (_, _, sent) = exchange(conn, [update])
+  older = data_frame(3, zeros(100), true)
+
+  assert sent == [older, data_frame(5, zeros(50), false)]
+end
+
+test "a long header block continues in CONTINUATION frames"
+  request = test_request(Method.Get, "/", <<>>)
+  request.headers = request.headers.append("x-long", long_text(40000))
+  (conn, _) = open_client(Settings{}).request(request).unwrap()
+  (_, output) = conn.take_output()
+  sent = frames_in(output)
+
+  assert sent.length() == 3
+
+  match sent.get(0).unwrap()
+    Frame.Headers{block: block, end_headers: end_headers} ->
+      assert block.byte_size() == 16384
+      assert not end_headers
+
+    _ ->
+      assert false
+  end
+
+  match sent.get(2).unwrap()
+    Frame.Continuation{end_headers: end_headers, stream: stream} ->
+      assert end_headers
+      assert stream == 1
+
+    _ ->
+      assert false
+  end
+
+  settings = Settings{max_header_list_size: 100000}
+  (_, events) = open_server(settings).read(output)
+
+  assert events.length() == 2
+end
+
+test "a response with a body is a HEADERS frame and a DATA frame"
+  response = test_response(200, <<"hello">>)
+  response.headers = response.headers.append("Content-Type", "text/plain")
+  conn = serving_server().respond(StreamID{value: 1}, response).unwrap()
+  (conn, output) = conn.take_output()
+  sent = frames_in(output)
+  fields = hpack_fields(
+    [
+      (":status", "200"),
+      ("content-type", "text/plain"),
+      ("content-length", "5")
+    ],
+  )
+
+  assert sent.length() == 2
+  assert fields_in(first_block(sent)) == fields
+  assert sent.last() == Option.Some(data_frame(1, <<"hello">>, true))
+  assert conn.open_streams() == 0
+end
+
+test "a response with no body is one HEADERS frame that ends the stream"
+  response = test_response(204, <<>>)
+  conn = serving_server().respond(StreamID{value: 1}, response).unwrap()
+  (conn, output) = conn.take_output()
+  expected = Frame.Headers{
+    block: block_of([(":status", "204")]),
+    end_headers: true,
+    end_stream: true,
+    stream: 1,
+  }
+
+  assert frames_in(output) == [expected]
+  assert conn.open_streams() == 0
+end
+
+test "a response before the end of the request cancels the rest"
+  frame = head_frame(1, post_fields(), false)
+  (conn, _, _) = exchange(open_server(Settings{}), [frame])
+  response = test_response(413, <<>>)
+  conn = conn.respond(StreamID{value: 1}, response).unwrap()
+  (conn, output) = conn.take_output()
+  sent = frames_in(output)
+  cancel = Frame.ResetStream{code: ErrorCode.NoError, stream: 1}
+
+  assert sent.length() == 2
+  assert sent.last() == Option.Some(cancel)
+  assert conn.open_streams() == 0
+
+  (conn, events, sent) = exchange(conn, [data_frame(1, <<"late">>, true)])
+
+  assert events.empty?()
+  assert sent == [Frame.WindowUpdate{increment: 4, stream: 0}]
+  assert not conn.closed
+end
+
+test "a held response keeps its stream until the body is sent"
+  small = Frame.Settings{ack: false, values: [(4, 10)]}
+  frames = [small, head_frame(1, post_fields(), false)]
+  (conn, _, _) = exchange(open_server(Settings{}), frames)
+  response = test_response(200, zeros(25))
+  conn = conn.respond(StreamID{value: 1}, response).unwrap()
+  (conn, output) = conn.take_output()
+
+  assert data_sizes(frames_in(output)) == [10]
+  assert conn.open_streams() == 1
+
+  body = data_frame(1, <<"more">>, false)
+  (conn, events, _) = exchange(conn, [body])
+
+  assert events.empty?()
+
+  update = Frame.WindowUpdate{increment: 100, stream: 1}
+  (conn, events, sent) = exchange(conn, [update])
+  cancel = Frame.ResetStream{code: ErrorCode.NoError, stream: 1}
+
+  assert events.empty?()
+  assert sent == [data_frame(1, zeros(15), true), cancel]
+  assert conn.open_streams() == 0
+end
+
+test "a response that ends before the request body is sent cancels the rest"
+  (conn, _) = posting_client(open_client(Settings{}), 70000)
+  frames = [head_frame(1, [(":status", "413")], true)]
+  (conn, events, sent) = exchange(conn, frames)
+  cancel = Frame.ResetStream{code: ErrorCode.NoError, stream: 1}
+
+  assert events.length() == 2
+  assert sent == [cancel]
+  assert conn.open_streams() == 0
+end

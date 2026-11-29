@@ -1,0 +1,114 @@
+alias HTTP.Method
+
+test "a new client connection holds the preface and its settings"
+  (_, output) = ClientConnection.new(Settings{}).take_output()
+
+  assert slice_bytes(output, 0, 24) == PREFACE
+  assert frames_in(output).length() == 1
+end
+
+test "request returns the stream of the request"
+  conn = ClientConnection.new(Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (conn, first) = try Test.require(conn.request(request))
+  (conn, second) = try Test.require(conn.request(request))
+
+  assert first == StreamID{value: 1}
+  assert second == StreamID{value: 3}
+  assert conn.open_streams() == 2
+end
+
+test "request fails for a request that cannot go on the wire"
+  conn = ClientConnection.new(Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  request.uri.host = Option.None
+  error = Error.InvalidRequest("the request URI has no host")
+
+  assert conn.request(request).err() == Option.Some(error)
+end
+
+test "a client reads a response as its own events"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  pair = pair.pump()
+  response = test_response(200, <<"hello">>)
+  pair.server = try Test.require(pair.server.respond(stream, response))
+  (pair, events, _) = pair.pump().take_events()
+  head = test_response(200, <<>>)
+  head.headers = head.headers.append("content-length", "5")
+  expected = [
+    ClientConnection.Event.Response{head: head, stream: stream},
+    ClientConnection.Event.Data{data: <<"hello">>, stream: stream},
+    ClientConnection.Event.End(stream)
+  ]
+
+  assert events == expected
+  assert pair.client.open_streams() == 0
+end
+
+test "a client gets a Pong event for its ping"
+  pair = Pair.new(Settings{}, Settings{})
+  pair.client = pair.client.ping()
+  (_, events, _) = pair.pump().take_events()
+
+  assert events == [ClientConnection.Event.Pong]
+end
+
+test "a client gets a Reset event when the server cancels a stream"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  pair = pair.pump()
+  pair.server = pair.server.reset(stream, ErrorCode.InternalError)
+  (pair, events, _) = pair.pump().take_events()
+
+  reset = ClientConnection.Event.Reset{
+    code: ErrorCode.InternalError,
+    stream: stream,
+  }
+
+  assert events == [reset]
+  assert pair.client.open_streams() == 0
+end
+
+test "reset cancels a request, and the server gets a Reset event"
+  pair = Pair.new(Settings{}, Settings{})
+  request = test_request(Method.Get, "/", <<>>)
+  (client, stream) = try Test.require(pair.client.request(request))
+  pair.client = client
+  (pair, _, _) = pair.pump().take_events()
+  pair.client = pair.client.reset(stream, ErrorCode.Cancel)
+  (pair, client_events, server_events) = pair.pump().take_events()
+
+  assert client_events.empty?()
+  reset = ServerConnection.Event.Reset{code: ErrorCode.Cancel, stream: stream}
+
+  assert server_events == [reset]
+  assert pair.client.open_streams() == 0
+  assert pair.server.open_streams() == 0
+end
+
+test "shut_down closes a client with no open stream"
+  pair = Pair.new(Settings{}, Settings{})
+  pair.client = pair.client.shut_down()
+  request = test_request(Method.Get, "/", <<>>)
+
+  assert pair.client.request(request).err() == Option.Some(Error.Closed)
+
+  (_, client_events, server_events) = pair.pump().take_events()
+
+  assert client_events == [ClientConnection.Event.Closed(ErrorCode.NoError)]
+  assert server_events == [ServerConnection.Event.Closed(ErrorCode.NoError)]
+end
+
+test "a client gets a Closed event when the server breaks the protocol"
+  conn = ClientConnection.new(Settings{})
+  (conn, events) = conn.read(<<"HTTP/1.1 400 Bad Request\r\n\r\n">>)
+  (_, output) = conn.take_output()
+
+  assert events == [ClientConnection.Event.Closed(ErrorCode.FrameSizeError)]
+  assert output.byte_size() > 0
+end

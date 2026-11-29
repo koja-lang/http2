@@ -1,0 +1,360 @@
+priv const FLAG_ACK: Int = 0x1
+priv const FLAG_END_HEADERS: Int = 0x4
+priv const FLAG_END_STREAM: Int = 0x1
+priv const FLAG_PADDED: Int = 0x8
+priv const FLAG_PRIORITY: Int = 0x20
+priv const FRAME_HEADER_SIZE: Int = 9
+priv const KIND_CONTINUATION: Int = 9
+priv const KIND_DATA: Int = 0
+priv const KIND_GOAWAY: Int = 7
+priv const KIND_HEADERS: Int = 1
+priv const KIND_PING: Int = 6
+priv const KIND_PRIORITY: Int = 2
+priv const KIND_PUSH_PROMISE: Int = 5
+priv const KIND_RESET_STREAM: Int = 3
+priv const KIND_SETTINGS: Int = 4
+priv const KIND_WINDOW_UPDATE: Int = 8
+
+# The size of the priority fields that a HEADERS frame can carry.
+priv const PRIORITY_SIZE: Int = 5
+
+# One HTTP/2 frame, as RFC 9113 section 6 defines it. The ten variants
+# with a name are the ten frame types. `Unknown` is a frame of any
+# other type, which a connection ignores.
+#
+# `Data.size` is the number of bytes that count against flow control,
+# which is the payload with its padding. `encode` writes no padding
+# and does not read `size`.
+#
+# `Priority` and `PushPromise` carry their payload as it arrived,
+# because a connection reads neither.
+#
+# `Settings.values` holds each setting as its identifier and its
+# value, in wire order.
+priv enum Frame
+  Continuation{block: Binary, end_headers: Bool, stream: Int}
+  Data{data: Binary, end_stream: Bool, size: Int, stream: Int}
+  GoAway{code: ErrorCode, debug: Binary, last_stream: Int}
+  Headers{block: Binary, end_headers: Bool, end_stream: Bool, stream: Int}
+  Ping{ack: Bool, data: Binary}
+  Priority{payload: Binary, stream: Int}
+  PushPromise{payload: Binary, stream: Int}
+  ResetStream{code: ErrorCode, stream: Int}
+  Settings{ack: Bool, values: List<(Int, Int)>}
+  Unknown{flags: Int, kind: Int, payload: Binary, stream: Int}
+  WindowUpdate{increment: Int, stream: Int}
+
+  # Reads the frame that starts at `position` in `buffer`. Returns the
+  # frame and the position after it, or `Option.None` when the buffer
+  # does not hold the whole frame.
+  #
+  # Fails with the code of a connection error. A frame with a payload
+  # larger than `max_size` fails before its payload arrives.
+  fn decode(buffer: Binary, position: Int, max_size: Int)
+    -> Option<(Frame, Int)> ! ErrorCode
+
+    if buffer.byte_size() - position < FRAME_HEADER_SIZE
+      return Option.None
+    end
+
+    match slice_bytes(buffer, position, FRAME_HEADER_SIZE)
+      <<length::24, kind::8, flags::8, _reserved::1, stream::31>> ->
+        if length > max_size
+          fail ErrorCode.FrameSizeError
+        end
+
+        start = position + FRAME_HEADER_SIZE
+
+        if buffer.byte_size() - start < length
+          return Option.None
+        end
+
+        payload = slice_bytes(buffer, start, length)
+        frame = try Frame.parse(kind, flags, stream, payload)
+        Option.Some((frame, start + length))
+
+      # The cut above is always nine bytes, so the pattern matches.
+      _ ->
+        Option.None
+    end
+  end
+
+  # Returns the frame as bytes, with its nine-byte header.
+  fn encode(self) -> Binary
+    match self
+      Frame.Continuation{block: block, end_headers: end_headers, stream: stream} ->
+        flags = end_headers ? FLAG_END_HEADERS : 0
+        Frame.build(KIND_CONTINUATION, flags, stream, block)
+
+      Frame.Data{data: data, end_stream: end_stream, stream: stream} ->
+        flags = end_stream ? FLAG_END_STREAM : 0
+        Frame.build(KIND_DATA, flags, stream, data)
+
+      Frame.GoAway{code: code, debug: debug, last_stream: last_stream} ->
+        payload = <<0::1, last_stream::31, code.to_int()::32, debug>>
+        Frame.build(KIND_GOAWAY, 0, 0, payload)
+
+      Frame.Headers{
+        block: block,
+        end_headers: end_headers,
+        end_stream: end_stream,
+        stream: stream
+      } ->
+        headers_flag = end_headers ? FLAG_END_HEADERS : 0
+        stream_flag = end_stream ? FLAG_END_STREAM : 0
+        Frame.build(KIND_HEADERS, headers_flag.bor(stream_flag), stream, block)
+
+      Frame.Ping{ack: ack, data: data} ->
+        Frame.build(KIND_PING, ack ? FLAG_ACK : 0, 0, data)
+
+      Frame.Priority{payload: payload, stream: stream} ->
+        Frame.build(KIND_PRIORITY, 0, stream, payload)
+
+      Frame.PushPromise{payload: payload, stream: stream} ->
+        Frame.build(KIND_PUSH_PROMISE, FLAG_END_HEADERS, stream, payload)
+
+      Frame.ResetStream{code: code, stream: stream} ->
+        Frame.build(KIND_RESET_STREAM, 0, stream, <<code.to_int()::32>>)
+
+      Frame.Settings{ack: ack, values: values} ->
+        payload = <<>>
+
+        for (identifier, value) in values
+          payload = payload <> <<identifier::16, value::32>>
+        end
+
+        Frame.build(KIND_SETTINGS, ack ? FLAG_ACK : 0, 0, payload)
+
+      Frame.Unknown{flags: flags, kind: kind, payload: payload, stream: stream} ->
+        Frame.build(kind, flags, stream, payload)
+
+      Frame.WindowUpdate{increment: increment, stream: stream} ->
+        Frame.build(KIND_WINDOW_UPDATE, 0, stream, <<0::1, increment::31>>)
+    end
+  end
+
+  priv fn build(kind: Int, flags: Int, stream: Int, payload: Binary) -> Binary
+    <<payload.byte_size()::24, kind::8, flags::8, 0::1, stream::31, payload>>
+  end
+
+  priv fn flag?(flags: Int, flag: Int) -> Bool
+    flags.band(flag) != 0
+  end
+
+  priv fn parse(kind: Int, flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    cond
+      kind == KIND_CONTINUATION ->
+        try Frame.parse_continuation(flags, stream, payload)
+
+      kind == KIND_DATA ->
+        try Frame.parse_data(flags, stream, payload)
+
+      kind == KIND_GOAWAY ->
+        try Frame.parse_goaway(stream, payload)
+
+      kind == KIND_HEADERS ->
+        try Frame.parse_headers(flags, stream, payload)
+
+      kind == KIND_PING ->
+        try Frame.parse_ping(flags, stream, payload)
+
+      kind == KIND_PRIORITY ->
+        try Frame.parse_priority(stream, payload)
+
+      kind == KIND_PUSH_PROMISE ->
+        try Frame.parse_push_promise(stream, payload)
+
+      kind == KIND_RESET_STREAM ->
+        try Frame.parse_reset_stream(stream, payload)
+
+      kind == KIND_SETTINGS ->
+        try Frame.parse_settings(flags, stream, payload)
+
+      kind == KIND_WINDOW_UPDATE ->
+        try Frame.parse_window_update(stream, payload)
+
+      else ->
+        Frame.Unknown{
+          flags: flags,
+          kind: kind,
+          payload: payload,
+          stream: stream,
+        }
+    end
+  end
+
+  priv fn parse_continuation(flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    try Frame.require_stream(stream)
+
+    Frame.Continuation{
+      block: payload,
+      end_headers: Frame.flag?(flags, FLAG_END_HEADERS),
+      stream: stream,
+    }
+  end
+
+  priv fn parse_data(flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    try Frame.require_stream(stream)
+    data = try Frame.unpad(flags, payload)
+
+    Frame.Data{
+      data: data,
+      end_stream: Frame.flag?(flags, FLAG_END_STREAM),
+      size: payload.byte_size(),
+      stream: stream,
+    }
+  end
+
+  priv fn parse_goaway(stream: Int, payload: Binary) -> Frame ! ErrorCode
+    try Frame.require_connection(stream)
+
+    match payload
+      <<_reserved::1, last_stream::31, code::32, debug: Binary>> ->
+        Frame.GoAway{
+          code: ErrorCode.from_int(code),
+          debug: debug,
+          last_stream: last_stream,
+        }
+
+      _ ->
+        fail ErrorCode.FrameSizeError
+    end
+  end
+
+  # The priority fields of a HEADERS frame are read and dropped.
+  priv fn parse_headers(flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    try Frame.require_stream(stream)
+    block = try Frame.unpad(flags, payload)
+
+    if Frame.flag?(flags, FLAG_PRIORITY)
+      if block.byte_size() < PRIORITY_SIZE
+        fail ErrorCode.FrameSizeError
+      end
+
+      block = drop_bytes(block, PRIORITY_SIZE)
+    end
+
+    Frame.Headers{
+      block: block,
+      end_headers: Frame.flag?(flags, FLAG_END_HEADERS),
+      end_stream: Frame.flag?(flags, FLAG_END_STREAM),
+      stream: stream,
+    }
+  end
+
+  priv fn parse_ping(flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    try Frame.require_connection(stream)
+
+    if payload.byte_size() != 8
+      fail ErrorCode.FrameSizeError
+    end
+
+    Frame.Ping{ack: Frame.flag?(flags, FLAG_ACK), data: payload}
+  end
+
+  # A PRIORITY frame of the wrong size is a stream error, so the size
+  # check belongs to the connection.
+  priv fn parse_priority(stream: Int, payload: Binary) -> Frame ! ErrorCode
+    try Frame.require_stream(stream)
+    Frame.Priority{payload: payload, stream: stream}
+  end
+
+  priv fn parse_push_promise(stream: Int, payload: Binary) -> Frame ! ErrorCode
+    try Frame.require_stream(stream)
+    Frame.PushPromise{payload: payload, stream: stream}
+  end
+
+  priv fn parse_reset_stream(stream: Int, payload: Binary) -> Frame ! ErrorCode
+    try Frame.require_stream(stream)
+
+    match payload
+      <<code::32>> ->
+        Frame.ResetStream{code: ErrorCode.from_int(code), stream: stream}
+
+      _ ->
+        fail ErrorCode.FrameSizeError
+    end
+  end
+
+  priv fn parse_settings(flags: Int, stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
+    try Frame.require_connection(stream)
+    ack = Frame.flag?(flags, FLAG_ACK)
+    size = payload.byte_size()
+
+    if (ack and size != 0) or size % 6 != 0
+      fail ErrorCode.FrameSizeError
+    end
+
+    position = 0
+    values: List<(Int, Int)> = []
+
+    while position < size
+      match slice_bytes(payload, position, 6)
+        <<identifier::16, value::32>> ->
+          values = values.append((identifier, value))
+        _ -> ()
+      end
+
+      position += 6
+    end
+
+    Frame.Settings{ack: ack, values: values}
+  end
+
+  priv fn parse_window_update(stream: Int, payload: Binary) -> Frame ! ErrorCode
+    match payload
+      <<_reserved::1, increment::31>> ->
+        Frame.WindowUpdate{increment: increment, stream: stream}
+
+      _ ->
+        fail ErrorCode.FrameSizeError
+    end
+  end
+
+  # Fails when a frame that belongs to the connection names a stream.
+  priv fn require_connection(stream: Int) ! ErrorCode
+    if stream != 0
+      fail ErrorCode.ProtocolError
+    end
+  end
+
+  # Fails when a frame that belongs to a stream names the connection.
+  priv fn require_stream(stream: Int) ! ErrorCode
+    if stream == 0
+      fail ErrorCode.ProtocolError
+    end
+  end
+
+  # Returns the payload of a DATA or a HEADERS frame without its
+  # padding. With the PADDED flag, the first byte is the length of
+  # the padding at the end.
+  priv fn unpad(flags: Int, payload: Binary) -> Binary ! ErrorCode
+    if not Frame.flag?(flags, FLAG_PADDED)
+      return payload
+    end
+
+    match payload
+      <<padding::8, rest: Binary>> ->
+        if padding > rest.byte_size()
+          fail ErrorCode.ProtocolError
+        end
+
+        slice_bytes(rest, 0, rest.byte_size() - padding)
+
+      _ ->
+        fail ErrorCode.FrameSizeError
+    end
+  end
+end

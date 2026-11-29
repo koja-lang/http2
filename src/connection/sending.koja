@@ -1,0 +1,143 @@
+# The part of `Connection` that puts messages on the wire.
+extend Connection
+  # Records that this end sent the last frame of its message.
+  #
+  # A server whose response is complete has no use for the rest of
+  # the request, so it cancels a stream that the peer did not end.
+  priv fn end_local(self, id: Int, stream: Stream) -> Connection
+    ended = stream.end_local()
+
+    cond
+      ended.state.closed?() ->
+        self.finish(id)
+
+      self.role == Connection.Role.Server ->
+        self.cancel(id, ErrorCode.NoError)
+
+      else ->
+        self.put(id, ended)
+    end
+  end
+
+  # Sends the body bytes that a stream holds, as far as the windows
+  # of the peer allow.
+  priv fn flush(self, id: Int) -> Connection
+    match self.streams.get(id)
+      Option.Some(stream) when stream.pending.byte_size() > 0 ->
+        self.send_body(id, stream)
+      _ -> self
+    end
+  end
+
+  # Sends held body bytes for every stream, oldest stream first.
+  priv fn flush_all(self) -> Connection
+    conn = self
+
+    for id in self.order
+      conn = conn.flush(id)
+    end
+
+    conn
+  end
+
+  priv fn least(first: Int, second: Int) -> Int
+    first < second ? first : second
+  end
+
+  # Cuts the held body of a stream into DATA frames. Each frame is as
+  # large as the frame size of the peer, the window of the connection,
+  # and the window of the stream allow. The last frame ends the
+  # message. The bytes that no window covers stay with the stream.
+  priv fn send_body(self, id: Int, stream: Stream) -> Connection
+    conn = self
+    position = 0
+    size = stream.pending.byte_size()
+
+    loop
+      window = Connection.least(
+        conn.send_window.available(),
+        stream.send_window.available(),
+      )
+      room = Connection.least(window, conn.peer_max_frame_size)
+      count = Connection.least(room, size - position)
+
+      if count == 0
+        break
+      end
+
+      conn = conn.send(
+        Frame.Data{
+          data: slice_bytes(stream.pending, position, count),
+          end_stream: position + count == size,
+          size: count,
+          stream: id,
+        },
+      )
+      conn.send_window = conn.send_window.consume(count)
+      stream.send_window = stream.send_window.consume(count)
+      position += count
+    end
+
+    stream.pending = drop_bytes(stream.pending, position)
+    position == size ? conn.end_local(id, stream) : conn.put(id, stream)
+  end
+
+  # Sends a header block as one HEADERS frame, and as CONTINUATION
+  # frames for the bytes that the frame size of the peer does not
+  # allow in it.
+  priv fn send_block(self, id: Int, block: Binary, end_stream: Bool)
+    -> Connection
+
+    size = block.byte_size()
+    position = Connection.least(size, self.peer_max_frame_size)
+
+    conn = self.send(
+      Frame.Headers{
+        block: slice_bytes(block, 0, position),
+        end_headers: position == size,
+        end_stream: end_stream,
+        stream: id,
+      },
+    )
+
+    while position < size
+      count = Connection.least(size - position, conn.peer_max_frame_size)
+
+      conn = conn.send(
+        Frame.Continuation{
+          block: slice_bytes(block, position, count),
+          end_headers: position + count == size,
+          stream: id,
+        },
+      )
+      position += count
+    end
+
+    conn
+  end
+
+  # Sends a whole message on a stream. The head goes out at once. A
+  # message with no body ends with its head. The body of any other
+  # message goes out as far as the windows of the peer allow, and the
+  # stream holds the rest.
+  priv fn send_message(
+    self,
+    id: Int,
+    stream: Stream,
+    fields: List<HPACK.Field>,
+    body: Binary,
+  ) -> Connection
+
+    (encoder, block) = self.encoder.encode(fields)
+    self.encoder = encoder
+    empty = body.byte_size() == 0
+    conn = self.send_block(id, block, empty)
+
+    if empty
+      return conn.end_local(id, stream)
+    end
+
+    stream.pending = body
+    conn.put(id, stream).flush(id)
+  end
+end

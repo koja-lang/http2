@@ -1,0 +1,18 @@
+@doc """
+The number of one stream on one connection. It is a type of its own,
+so a stream cannot be confused with any other integer.
+
+A connection returns a `StreamID` from `ClientConnection.request` and
+in its events. It implements `Hash`, so an owner can key a `Map` by
+stream.
+"""
+struct StreamID: Hash
+  value: Int
+
+  @doc """
+  Returns the hash of the stream number.
+  """
+  fn hash(self) -> Int
+    self.value.hash()
+  end
+end

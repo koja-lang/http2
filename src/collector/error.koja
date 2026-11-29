@@ -1,0 +1,16 @@
+@doc """
+Why a `Collector` cannot take a head or more data. `BodyTooLarge` means
+the body is larger than the `max_body_bytes` of the collector.
+"""
+enum Collector.Error
+  BodyTooLarge
+
+  @doc """
+  Returns a human-readable description of the error.
+  """
+  fn message(self) -> String
+    match self
+      Collector.Error.BodyTooLarge -> "the body is larger than the limit"
+    end
+  end
+end

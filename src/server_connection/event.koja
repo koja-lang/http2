@@ -1,0 +1,28 @@
+alias HTTP.Request
+
+@doc """
+What `ServerConnection.read` reports.
+
+- `Closed` says that the connection ended, with the reason. No more
+  events come.
+- `Data` carries `data`, a piece of the body of the request on
+  `stream`.
+- `End` says that the request on a stream is complete.
+- `Pong` says that the peer answered a `ping`.
+- `Request` carries the `head` of the request on `stream`, with an
+  empty body. The body follows as `Data` events.
+- `Reset` says that `stream` ended early, and `code` is the reason.
+  No more events come for the stream.
+- `UnsupportedMethod` is a request on `stream` whose method is not in
+  `HTTP.Method`, and `method` is its name. The stream stays open for
+  the answer, and no more events come for it.
+"""
+enum ServerConnection.Event
+  Closed(ErrorCode)
+  Data{data: Binary, stream: StreamID}
+  End(StreamID)
+  Pong
+  Request{head: Request, stream: StreamID}
+  Reset{code: ErrorCode, stream: StreamID}
+  UnsupportedMethod{method: String, stream: StreamID}
+end

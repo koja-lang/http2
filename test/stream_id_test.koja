@@ -1,0 +1,15 @@
+test "two stream ids with one number are equal"
+  assert StreamID{value: 3} == StreamID{value: 3}
+  assert StreamID{value: 3} != StreamID{value: 5}
+end
+
+test "a stream id keys a map"
+  bodies: Map<StreamID, String> = [:]
+  bodies = bodies.put(StreamID{value: 1}, "first")
+  bodies = bodies.put(StreamID{value: 3}, "second")
+  bodies = bodies.put(StreamID{value: 1}, "third")
+
+  assert bodies.length() == 2
+  assert bodies.get(StreamID{value: 1}) == Option.Some("third")
+  assert bodies.get(StreamID{value: 5}) == Option.None
+end

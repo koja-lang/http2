@@ -1,0 +1,68 @@
+@doc """
+Why a stream was reset or a connection was closed. The named variants
+are the fourteen codes of RFC 9113 section 7. `Unknown` carries a
+code that the RFC does not name.
+"""
+enum ErrorCode
+  Cancel
+  CompressionError
+  ConnectError
+  EnhanceYourCalm
+  FlowControlError
+  FrameSizeError
+  HTTP1_1Required
+  InadequateSecurity
+  InternalError
+  NoError
+  ProtocolError
+  RefusedStream
+  SettingsTimeout
+  StreamClosed
+  Unknown(Int)
+
+  @doc """
+  Returns the variant for a code from the wire.
+  """
+  fn from_int(code: Int) -> ErrorCode
+    match code
+      0 -> ErrorCode.NoError
+      1 -> ErrorCode.ProtocolError
+      2 -> ErrorCode.InternalError
+      3 -> ErrorCode.FlowControlError
+      4 -> ErrorCode.SettingsTimeout
+      5 -> ErrorCode.StreamClosed
+      6 -> ErrorCode.FrameSizeError
+      7 -> ErrorCode.RefusedStream
+      8 -> ErrorCode.Cancel
+      9 -> ErrorCode.CompressionError
+      10 -> ErrorCode.ConnectError
+      11 -> ErrorCode.EnhanceYourCalm
+      12 -> ErrorCode.InadequateSecurity
+      13 -> ErrorCode.HTTP1_1Required
+      _ -> ErrorCode.Unknown(code)
+    end
+  end
+
+  @doc """
+  Returns the code that goes on the wire.
+  """
+  fn to_int(self) -> Int
+    match self
+      ErrorCode.Cancel -> 8
+      ErrorCode.CompressionError -> 9
+      ErrorCode.ConnectError -> 10
+      ErrorCode.EnhanceYourCalm -> 11
+      ErrorCode.FlowControlError -> 3
+      ErrorCode.FrameSizeError -> 6
+      ErrorCode.HTTP1_1Required -> 13
+      ErrorCode.InadequateSecurity -> 12
+      ErrorCode.InternalError -> 2
+      ErrorCode.NoError -> 0
+      ErrorCode.ProtocolError -> 1
+      ErrorCode.RefusedStream -> 7
+      ErrorCode.SettingsTimeout -> 4
+      ErrorCode.StreamClosed -> 5
+      ErrorCode.Unknown(code) -> code
+    end
+  end
+end

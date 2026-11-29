@@ -1,0 +1,17 @@
+# What `Connection.read` reports. It has every variant of
+# `ClientConnection.Event` and of `ServerConnection.Event`, and each
+# of those types takes the variants of its end.
+#
+# Public only because `Connection` holds events. Not for callers to
+# use.
+@doc false
+enum Connection.Event
+  Closed(ErrorCode)
+  Data{data: Binary, stream: StreamID}
+  End(StreamID)
+  Pong
+  Request{head: HTTP.Request, stream: StreamID}
+  Reset{code: ErrorCode, stream: StreamID}
+  Response{head: HTTP.Response, stream: StreamID}
+  UnsupportedMethod{method: String, stream: StreamID}
+end
