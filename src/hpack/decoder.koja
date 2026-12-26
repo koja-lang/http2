@@ -29,7 +29,7 @@ struct HPACK.Decoder
   That is a connection error in HTTP/2. Do not use the decoder after
   it.
   """
-  fn decode(self, block: Binary, max_list_size: Int)
+  def decode(self, block: Binary, max_list_size: Int)
     -> (HPACK.Decoder, Option<List<HPACK.Field>>) ! ErrorCode
 
     fields: List<HPACK.Field> = []
@@ -82,7 +82,7 @@ struct HPACK.Decoder
   must make its table fit before its next block, so the decoder
   makes the same change at once.
   """
-  fn set_max_table_size(self, max_table_size: Int) -> HPACK.Decoder
+  def set_max_table_size(self, max_table_size: Int) -> HPACK.Decoder
     self.max_table_size = max_table_size
 
     if self.table.max_size > max_table_size
@@ -94,7 +94,7 @@ struct HPACK.Decoder
 
   # Reads the field at `position`, where `byte` is its first byte.
   # Returns the field and the position after it.
-  priv fn field(self, block: Binary, position: Int, byte: Int)
+  priv def field(self, block: Binary, position: Int, byte: Int)
     -> (HPACK.Field, Int) ! ErrorCode
 
     cond
@@ -104,7 +104,7 @@ struct HPACK.Decoder
     end
   end
 
-  priv fn indexed(self, block: Binary, position: Int)
+  priv def indexed(self, block: Binary, position: Int)
     -> (HPACK.Field, Int) ! ErrorCode
 
     (index, next) = try HPACK.decode_integer(block, position, 7)
@@ -114,7 +114,7 @@ struct HPACK.Decoder
 
   # Reads a literal field. Its name is an index into the table, or a
   # string when the index is 0.
-  priv fn literal(self, block: Binary, position: Int, prefix: Int)
+  priv def literal(self, block: Binary, position: Int, prefix: Int)
     -> (HPACK.Field, Int) ! ErrorCode
 
     (index, after_index) = try HPACK.decode_integer(block, position, prefix)

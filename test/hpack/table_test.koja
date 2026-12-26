@@ -1,10 +1,10 @@
 # A field with a size of 57.
-priv fn authority_field -> HPACK.Field
+priv def authority_field -> HPACK.Field
   HPACK.Field{name: <<":authority">>, value: <<"www.example.com">>}
 end
 
 # A field with a size of 53.
-priv fn cache_field -> HPACK.Field
+priv def cache_field -> HPACK.Field
   HPACK.Field{name: <<"cache-control">>, value: <<"no-cache">>}
 end
 

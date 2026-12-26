@@ -54,7 +54,7 @@ struct Session
   collector: Collector<Request>
   conn: ServerConnection
 
-  fn new -> Session
+  def new -> Session
     Session{
       collector: Collector.new(1048576),
       conn: ServerConnection.new(Settings{}),
@@ -63,7 +63,7 @@ struct Session
 
   # Takes the bytes that arrived on the socket. Returns the bytes to
   # write to it.
-  fn read(self, bytes: Binary) -> (Session, Binary)
+  def read(self, bytes: Binary) -> (Session, Binary)
     (conn, events) = self.conn.read(bytes)
     session = self
     session.conn = conn
@@ -77,13 +77,13 @@ struct Session
     (session, output)
   end
 
-  priv fn answer(self, stream: StreamID, response: Response) -> Session
+  priv def answer(self, stream: StreamID, response: Response) -> Session
     self.collector = self.collector.discard(stream)
     self.conn = self.conn.respond(stream, response) rescue _ -> self.conn
     self
   end
 
-  priv fn append(self, stream: StreamID, data: Binary) -> Session
+  priv def append(self, stream: StreamID, data: Binary) -> Session
     match self.collector.append(stream, data)
       Result.Ok(collector) ->
         self.collector = collector
@@ -92,7 +92,7 @@ struct Session
     end
   end
 
-  priv fn finish(self, stream: StreamID) -> Session
+  priv def finish(self, stream: StreamID) -> Session
     (collector, request) = self.collector.finish(stream)
     self.collector = collector
 
@@ -102,7 +102,7 @@ struct Session
     end
   end
 
-  priv fn handle(self, event: ServerConnection.Event) -> Session
+  priv def handle(self, event: ServerConnection.Event) -> Session
     match event
       ServerConnection.Event.Data{data: data, stream: stream} ->
         self.append(stream, data)
@@ -120,7 +120,7 @@ struct Session
     end
   end
 
-  priv fn start(self, stream: StreamID, head: Request) -> Session
+  priv def start(self, stream: StreamID, head: Request) -> Session
     match self.collector.start(stream, head)
       Result.Ok(collector) ->
         self.collector = collector
@@ -130,12 +130,12 @@ struct Session
   end
 end
 
-fn plain(code: Int) -> Response
+def plain(code: Int) -> Response
   status = Status.new(code)
   Response.new(status, status.reason())
 end
 
-fn serve(request: Request) -> Response
+def serve(request: Request) -> Response
   Response.new(Status.ok(), "hello from " <> request.uri.path)
 end
 ```

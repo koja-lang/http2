@@ -14,7 +14,7 @@ struct Connection.Block
   stream: Int
 
   # Returns the block with the payload of one more CONTINUATION frame.
-  fn grow(self, bytes: Binary) -> Connection.Block
+  def grow(self, bytes: Binary) -> Connection.Block
     self.bytes = self.bytes <> bytes
     self.frames += 1
     self
@@ -23,7 +23,7 @@ struct Connection.Block
   # The cost of the block to the connection, which is one for each
   # byte and one for each CONTINUATION frame. The count of frames
   # makes a run of empty frames cost something.
-  fn weight(self) -> Int
+  def weight(self) -> Int
     self.bytes.byte_size() + self.frames
   end
 end

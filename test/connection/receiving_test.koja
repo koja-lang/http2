@@ -1,47 +1,47 @@
 alias HTTP.Method
 
-priv fn closed_event(code: ErrorCode) -> Connection.Event
+priv def closed_event(code: ErrorCode) -> Connection.Event
   Connection.Event.Closed(code)
 end
 
-priv fn data_event(stream: Int, data: Binary) -> Connection.Event
+priv def data_event(stream: Int, data: Binary) -> Connection.Event
   Connection.Event.Data{data: data, stream: StreamID{value: stream}}
 end
 
-priv fn end_event(stream: Int) -> Connection.Event
+priv def end_event(stream: Int) -> Connection.Event
   Connection.Event.End(StreamID{value: stream})
 end
 
 # The `Request` event for `get_fields` on a stream.
-priv fn get_event(stream: Int) -> Connection.Event
+priv def get_event(stream: Int) -> Connection.Event
   request = test_request(Method.Get, "/", <<>>)
   Connection.Event.Request{head: request, stream: StreamID{value: stream}}
 end
 
 # The `Request` event for `post_fields` on a stream.
-priv fn post_event(stream: Int) -> Connection.Event
+priv def post_event(stream: Int) -> Connection.Event
   request = test_request(Method.Post, "/upload", <<>>)
   Connection.Event.Request{head: request, stream: StreamID{value: stream}}
 end
 
-priv fn reset_event(stream: Int, code: ErrorCode) -> Connection.Event
+priv def reset_event(stream: Int, code: ErrorCode) -> Connection.Event
   Connection.Event.Reset{code: code, stream: StreamID{value: stream}}
 end
 
-priv fn reset_frame(stream: Int, code: ErrorCode) -> Frame
+priv def reset_frame(stream: Int, code: ErrorCode) -> Frame
   Frame.ResetStream{code: code, stream: stream}
 end
 
 # A client core with one `GET` request sent on stream 1 and an empty
 # output.
-priv fn waiting_client -> Connection
+priv def waiting_client -> Connection
   request = test_request(Method.Get, "/", <<>>)
   (conn, _) = open_client(Settings{}).request(request).unwrap()
   (conn, _) = conn.take_output()
   conn
 end
 
-priv fn window_frame(stream: Int, increment: Int) -> Frame
+priv def window_frame(stream: Int, increment: Int) -> Frame
   Frame.WindowUpdate{increment: increment, stream: stream}
 end
 

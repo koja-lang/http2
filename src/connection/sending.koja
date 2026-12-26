@@ -4,7 +4,7 @@ extend Connection
   #
   # A server whose response is complete has no use for the rest of
   # the request, so it cancels a stream that the peer did not end.
-  priv fn end_local(self, id: Int, stream: Stream) -> Connection
+  priv def end_local(self, id: Int, stream: Stream) -> Connection
     ended = stream.end_local()
 
     cond
@@ -21,7 +21,7 @@ extend Connection
 
   # Sends the body bytes that a stream holds, as far as the windows
   # of the peer allow.
-  priv fn flush(self, id: Int) -> Connection
+  priv def flush(self, id: Int) -> Connection
     match self.streams.get(id)
       Option.Some(stream) when stream.pending.byte_size() > 0 ->
         self.send_body(id, stream)
@@ -30,7 +30,7 @@ extend Connection
   end
 
   # Sends held body bytes for every stream, oldest stream first.
-  priv fn flush_all(self) -> Connection
+  priv def flush_all(self) -> Connection
     conn = self
 
     for id in self.order
@@ -40,7 +40,7 @@ extend Connection
     conn
   end
 
-  priv fn least(first: Int, second: Int) -> Int
+  priv def least(first: Int, second: Int) -> Int
     first < second ? first : second
   end
 
@@ -48,7 +48,7 @@ extend Connection
   # large as the frame size of the peer, the window of the connection,
   # and the window of the stream allow. The last frame ends the
   # message. The bytes that no window covers stay with the stream.
-  priv fn send_body(self, id: Int, stream: Stream) -> Connection
+  priv def send_body(self, id: Int, stream: Stream) -> Connection
     conn = self
     position = 0
     size = stream.pending.byte_size()
@@ -85,7 +85,7 @@ extend Connection
   # Sends a header block as one HEADERS frame, and as CONTINUATION
   # frames for the bytes that the frame size of the peer does not
   # allow in it.
-  priv fn send_block(self, id: Int, block: Binary, end_stream: Bool)
+  priv def send_block(self, id: Int, block: Binary, end_stream: Bool)
     -> Connection
 
     size = block.byte_size()
@@ -120,7 +120,7 @@ extend Connection
   # message with no body ends with its head. The body of any other
   # message goes out as far as the windows of the peer allow, and the
   # stream holds the rest.
-  priv fn send_message(
+  priv def send_message(
     self,
     id: Int,
     stream: Stream,

@@ -23,7 +23,7 @@ enum ErrorCode
   @doc """
   Returns the variant for a code from the wire.
   """
-  fn from_int(code: Int) -> ErrorCode
+  def from_int(code: Int) -> ErrorCode
     match code
       0 -> ErrorCode.NoError
       1 -> ErrorCode.ProtocolError
@@ -46,7 +46,7 @@ enum ErrorCode
   @doc """
   Returns the code that goes on the wire.
   """
-  fn to_int(self) -> Int
+  def to_int(self) -> Int
     match self
       ErrorCode.Cancel -> 8
       ErrorCode.CompressionError -> 9

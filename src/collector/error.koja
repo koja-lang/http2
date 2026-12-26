@@ -8,7 +8,7 @@ enum Collector.Error
   @doc """
   Returns a human-readable description of the error.
   """
-  fn message(self) -> String
+  def message(self) -> String
     match self
       Collector.Error.BodyTooLarge -> "the body is larger than the limit"
     end

@@ -12,14 +12,14 @@ priv struct Mapping.Head
 
   # Tells if the head has a pseudo header that only a request can
   # have.
-  fn request?(self) -> Bool
+  def request?(self) -> Bool
     self.authority.some?() or self.method.some?() or self.path.some?()
       or self.scheme.some?()
   end
 
   # Records one pseudo header. Fails for a name that RFC 9113 does not
   # define, and for a name that the head already has.
-  fn with_pseudo(self, name: String, value: String)
+  def with_pseudo(self, name: String, value: String)
     -> Mapping.Head ! Mapping.Rejection
 
     match name
@@ -50,7 +50,7 @@ priv struct Mapping.Head
     self
   end
 
-  priv fn require_new(current: Option<String>) ! Mapping.Rejection
+  priv def require_new(current: Option<String>) ! Mapping.Rejection
     if current.some?()
       fail Mapping.Rejection.Malformed
     end

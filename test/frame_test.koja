@@ -1,7 +1,7 @@
 priv const FRAME_TEST_MAX_SIZE: Int = 16384
 
 # Checks that a frame encodes to bytes that decode to the same frame.
-priv fn assert_round_trip(frame: Frame) ! Test.Failure
+priv def assert_round_trip(frame: Frame) ! Test.Failure
   bytes = frame.encode()
   decoded = Frame.decode(bytes, 0, FRAME_TEST_MAX_SIZE)
 
@@ -9,7 +9,7 @@ priv fn assert_round_trip(frame: Frame) ! Test.Failure
 end
 
 # Decodes one frame with any type, flags, stream, and payload.
-priv fn decode_raw(kind: Int, flags: Int, stream: Int, payload: Binary)
+priv def decode_raw(kind: Int, flags: Int, stream: Int, payload: Binary)
   -> Result<Option<(Frame, Int)>, ErrorCode>
 
   bytes = Frame.Unknown{
@@ -22,12 +22,12 @@ priv fn decode_raw(kind: Int, flags: Int, stream: Int, payload: Binary)
 end
 
 # What `Frame.decode` returns for a connection error.
-priv fn frame_error(code: ErrorCode) -> Result<Option<(Frame, Int)>, ErrorCode>
+priv def frame_error(code: ErrorCode) -> Result<Option<(Frame, Int)>, ErrorCode>
   Result.Err(code)
 end
 
 # What `Frame.decode` returns for a buffer that needs more bytes.
-priv fn no_frame -> Result<Option<(Frame, Int)>, ErrorCode>
+priv def no_frame -> Result<Option<(Frame, Int)>, ErrorCode>
   none: Option<(Frame, Int)> = Option.None
   Result.Ok(none)
 end

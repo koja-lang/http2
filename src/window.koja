@@ -17,19 +17,19 @@ struct Window
   size: Int = 65535
 
   # Returns the number of bytes that a sender can send now.
-  fn available(self) -> Int
+  def available(self) -> Int
     self.size > 0 ? self.size : 0
   end
 
   # Takes bytes out of the window.
-  fn consume(self, count: Int) -> Window
+  def consume(self, count: Int) -> Window
     self.size -= count
     self
   end
 
   # Tells if the window has room for `count` bytes. Every window has
   # room for no bytes.
-  fn covers?(self, count: Int) -> Bool
+  def covers?(self, count: Int) -> Bool
     count <= self.available()
   end
 
@@ -37,7 +37,7 @@ struct Window
   # frame, or the difference between two initial window sizes, which
   # can be negative. Fails with `FlowControlError` when the window
   # passes the largest size.
-  fn increase(self, amount: Int) -> Window ! ErrorCode
+  def increase(self, amount: Int) -> Window ! ErrorCode
     if self.size + amount > MAX_WINDOW
       fail ErrorCode.FlowControlError
     end
@@ -49,7 +49,7 @@ struct Window
   # Puts bytes back into the window of a receiver. The amount is the
   # credit that a WINDOW_UPDATE frame returns, or the difference
   # between two initial window sizes, which can be negative.
-  fn restore(self, amount: Int) -> Window
+  def restore(self, amount: Int) -> Window
     self.size += amount
     self
   end

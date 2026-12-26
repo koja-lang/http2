@@ -1,7 +1,7 @@
 alias HTTP.Method
 
 # The size of each DATA frame in a list of frames, in order.
-priv fn data_sizes(frames: List<Frame>) -> List<Int>
+priv def data_sizes(frames: List<Frame>) -> List<Int>
   sizes: List<Int> = []
 
   for frame in frames
@@ -16,7 +16,7 @@ end
 
 # Tells if the last frame of a list is a DATA frame that ends its
 # stream.
-priv fn ends_with_data?(frames: List<Frame>) -> Bool
+priv def ends_with_data?(frames: List<Frame>) -> Bool
   match frames.last()
     Option.Some(Frame.Data{end_stream: end_stream}) -> end_stream
     _ -> false
@@ -24,14 +24,14 @@ priv fn ends_with_data?(frames: List<Frame>) -> Bool
 end
 
 # The fields of a header block that a new decoder reads.
-priv fn fields_in(block: Binary) -> List<HPACK.Field>
+priv def fields_in(block: Binary) -> List<HPACK.Field>
   (_, fields) = HPACK.Decoder{}.decode(block, 1000000).unwrap()
   fields.unwrap()
 end
 
 # The header block of the first frame of a list, which must be a
 # HEADERS frame.
-priv fn first_block(frames: List<Frame>) -> Binary
+priv def first_block(frames: List<Frame>) -> Binary
   match frames.first()
     Option.Some(Frame.Headers{block: block}) -> block
     _ -> Kernel.panic("the first frame is not HEADERS")
@@ -40,7 +40,9 @@ end
 
 # A client core with one `POST` request of `size` body bytes on
 # stream 1, and the frames that the request put in the output.
-priv fn posting_client(conn: Connection, size: Int) -> (Connection, List<Frame>)
+priv def posting_client(conn: Connection, size: Int)
+  -> (Connection, List<Frame>)
+
   request = test_request(Method.Post, "/upload", zeros(size))
   (conn, _) = conn.request(request).unwrap()
   (conn, output) = conn.take_output()
@@ -49,7 +51,7 @@ end
 
 # A server core with one `GET` request open on stream 1 and an empty
 # output.
-priv fn serving_server -> Connection
+priv def serving_server -> Connection
   frame = head_frame(1, get_fields(), true)
   (conn, _, _) = exchange(open_server(Settings{}), [frame])
   conn

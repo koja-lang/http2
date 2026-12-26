@@ -28,7 +28,7 @@ struct ServerConnection
   value that the protocol does not allow moves to the nearest value
   that it does.
   """
-  fn new(settings: Settings) -> ServerConnection
+  def new(settings: Settings) -> ServerConnection
     ServerConnection{core: Connection.new(Connection.Role.Server, settings)}
   end
 
@@ -37,7 +37,7 @@ struct ServerConnection
   its `Request` or `UnsupportedMethod` event until the response is
   sent in full, a `Reset` event, or `reset`.
   """
-  fn open_streams(self) -> Int
+  def open_streams(self) -> Int
     self.core.open_streams()
   end
 
@@ -45,7 +45,7 @@ struct ServerConnection
   Queues a PING frame. A `Pong` event reports the answer. The
   connection has no clock, so the owner decides how long to wait.
   """
-  fn ping(self) -> ServerConnection
+  def ping(self) -> ServerConnection
     self.core = self.core.ping()
     self
   end
@@ -63,7 +63,7 @@ struct ServerConnection
   then writes the output and closes the socket. A closed connection
   reads no bytes.
   """
-  fn read(self, bytes: Binary)
+  def read(self, bytes: Binary)
     -> (ServerConnection, List<ServerConnection.Event>)
 
     (core, events) = self.core.read(bytes)
@@ -75,7 +75,7 @@ struct ServerConnection
   Cancels one stream with RST_STREAM. No event comes for the stream
   after this. A stream that is not open is ignored.
   """
-  fn reset(self, stream: StreamID, code: ErrorCode) -> ServerConnection
+  def reset(self, stream: StreamID, code: ErrorCode) -> ServerConnection
     self.core = self.core.reset(stream, code)
     self
   end
@@ -102,7 +102,7 @@ struct ServerConnection
   - `Error.StreamClosed` when the stream is not open, or already has
     a response.
   """
-  fn respond(self, stream: StreamID, response: Response)
+  def respond(self, stream: StreamID, response: Response)
     -> ServerConnection ! Error
 
     self.core = try self.core.respond(stream, response)
@@ -116,7 +116,7 @@ struct ServerConnection
   at once when none is open, and the next `read` returns
   `Closed(NoError)`.
   """
-  fn shut_down(self) -> ServerConnection
+  def shut_down(self) -> ServerConnection
     self.core = self.core.shut_down()
     self
   end
@@ -125,7 +125,7 @@ struct ServerConnection
   Returns the bytes to send to the client and clears them. The owner
   writes them to its socket when it chooses to.
   """
-  fn take_output(self) -> (ServerConnection, Binary)
+  def take_output(self) -> (ServerConnection, Binary)
     (core, output) = self.core.take_output()
     self.core = core
     (self, output)
@@ -133,7 +133,9 @@ struct ServerConnection
 
   # Makes the events of a server from the events of the core. The
   # core of a server reports no response, so that event is left out.
-  priv fn events(events: List<Connection.Event>) -> List<ServerConnection.Event>
+  priv def events(events: List<Connection.Event>)
+    -> List<ServerConnection.Event>
+
     result: List<ServerConnection.Event> = []
 
     for event in events

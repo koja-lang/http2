@@ -2,7 +2,7 @@ alias HTTP.Method
 
 # A pair with one request of the client read by the server, and the
 # stream of the request. The events are taken.
-priv fn pair_with_request(method: Method, body: Binary)
+priv def pair_with_request(method: Method, body: Binary)
   -> (Pair, StreamID) ! Test.Failure
 
   pair = Pair.new(Settings{}, Settings{})

@@ -17,7 +17,7 @@ struct HPACK.Table
   # Adds a field as the newest entry, and drops the oldest entries
   # until the table fits. A field that is larger than the whole table
   # empties it.
-  fn add(self, field: HPACK.Field) -> HPACK.Table
+  def add(self, field: HPACK.Field) -> HPACK.Table
     needed = field.size()
 
     if needed > self.max_size
@@ -35,7 +35,7 @@ struct HPACK.Table
   # Looks for a field in the static table and then in the dynamic
   # table. An entry with the same name and value wins over an entry
   # with the same name.
-  fn find(self, field: HPACK.Field) -> HPACK.Match
+  def find(self, field: HPACK.Field) -> HPACK.Match
     index = 1
     named: Option<Int> = Option.None
 
@@ -76,7 +76,7 @@ struct HPACK.Table
 
   # Returns the field at an index, or `Option.None` when the index
   # names no entry.
-  fn get(self, index: Int) -> Option<HPACK.Field>
+  def get(self, index: Int) -> Option<HPACK.Field>
     if index < 1
       return Option.None
     end
@@ -91,19 +91,19 @@ struct HPACK.Table
 
   # Returns an empty dynamic table that holds at most `max_size`
   # bytes.
-  fn new(max_size: Int) -> HPACK.Table
+  def new(max_size: Int) -> HPACK.Table
     HPACK.Table{max_size: max_size}
   end
 
   # Changes the largest size of the dynamic table, and drops the
   # oldest entries until the table fits.
-  fn resize(self, max_size: Int) -> HPACK.Table
+  def resize(self, max_size: Int) -> HPACK.Table
     self.max_size = max_size
     self.evict(max_size)
   end
 
   # Drops the oldest entries until the size is at most `limit`.
-  priv fn evict(self, limit: Int) -> HPACK.Table
+  priv def evict(self, limit: Int) -> HPACK.Table
     dropped = 0
     size = self.size
 

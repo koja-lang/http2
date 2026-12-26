@@ -15,13 +15,13 @@ enum Stream.State
   Open
 
   # Tells if both sides ended.
-  fn closed?(self) -> Bool
+  def closed?(self) -> Bool
     self == Stream.State.Closed
   end
 
   # Returns the state after this end sends the last frame of its
   # message.
-  fn end_local(self) -> Stream.State
+  def end_local(self) -> Stream.State
     match self
       Stream.State.Open -> Stream.State.HalfClosedLocal
       Stream.State.HalfClosedRemote -> Stream.State.Closed
@@ -31,7 +31,7 @@ enum Stream.State
 
   # Returns the state after the peer sends the last frame of its
   # message.
-  fn end_remote(self) -> Stream.State
+  def end_remote(self) -> Stream.State
     match self
       Stream.State.Open -> Stream.State.HalfClosedRemote
       Stream.State.HalfClosedLocal -> Stream.State.Closed
@@ -40,7 +40,7 @@ enum Stream.State
   end
 
   # Tells if this end can still send on the stream.
-  fn local_open?(self) -> Bool
+  def local_open?(self) -> Bool
     match self
       Stream.State.Open | Stream.State.HalfClosedRemote -> true
       _ -> false
@@ -48,7 +48,7 @@ enum Stream.State
   end
 
   # Tells if the peer can still send on the stream.
-  fn remote_open?(self) -> Bool
+  def remote_open?(self) -> Bool
     match self
       Stream.State.Open | Stream.State.HalfClosedLocal -> true
       _ -> false

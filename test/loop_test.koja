@@ -2,7 +2,7 @@ alias HTTP.Method
 
 # Gives the events of a server to a collector. Returns the requests
 # that are complete, with their streams.
-priv fn collect_requests(
+priv def collect_requests(
   collector: Collector<HTTP.Request>,
   events: List<ServerConnection.Event>,
 ) -> (Collector<HTTP.Request>, List<(StreamID, HTTP.Request)>) ! Test.Failure
@@ -32,7 +32,7 @@ end
 
 # Gives the events of a client to a collector. Returns the responses
 # that are complete, with their streams.
-priv fn collect_responses(
+priv def collect_responses(
   collector: Collector<HTTP.Response>,
   events: List<ClientConnection.Event>,
 ) -> (Collector<HTTP.Response>, List<(StreamID, HTTP.Response)>) ! Test.Failure
@@ -63,7 +63,7 @@ end
 # Sends `request` from the client, answers it with `response` from
 # the server, and returns what each end collected. Each `read` gets
 # at most `chunk` bytes.
-priv fn round_trip(request: HTTP.Request, response: HTTP.Response, chunk: Int)
+priv def round_trip(request: HTTP.Request, response: HTTP.Response, chunk: Int)
   -> (HTTP.Request, HTTP.Response) ! Test.Failure
 
   pair = Pair.new(Settings{}, Settings{})

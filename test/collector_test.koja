@@ -8,17 +8,17 @@ priv struct TestNote
 end
 
 impl Collector.Message for TestNote
-  fn declared_length(self) -> Option<Int>
+  def declared_length(self) -> Option<Int>
     self.length
   end
 
-  fn with_body(self, body: Binary) -> TestNote
+  def with_body(self, body: Binary) -> TestNote
     self.text = body
     self
   end
 end
 
-priv fn upload_head(length: Option<Int>) -> HTTP.Request
+priv def upload_head(length: Option<Int>) -> HTTP.Request
   head = test_request(Method.Post, "/upload", <<>>)
 
   match length

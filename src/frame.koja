@@ -50,7 +50,7 @@ priv enum Frame
   #
   # Fails with the code of a connection error. A frame with a payload
   # larger than `max_size` fails before its payload arrives.
-  fn decode(buffer: Binary, position: Int, max_size: Int)
+  def decode(buffer: Binary, position: Int, max_size: Int)
     -> Option<(Frame, Int)> ! ErrorCode
 
     if buffer.byte_size() - position < FRAME_HEADER_SIZE
@@ -80,7 +80,7 @@ priv enum Frame
   end
 
   # Returns the frame as bytes, with its nine-byte header.
-  fn encode(self) -> Binary
+  def encode(self) -> Binary
     match self
       Frame.Continuation{block: block, end_headers: end_headers, stream: stream} ->
         flags = end_headers ? FLAG_END_HEADERS : 0
@@ -133,15 +133,15 @@ priv enum Frame
     end
   end
 
-  priv fn build(kind: Int, flags: Int, stream: Int, payload: Binary) -> Binary
+  priv def build(kind: Int, flags: Int, stream: Int, payload: Binary) -> Binary
     <<payload.byte_size()::24, kind::8, flags::8, 0::1, stream::31, payload>>
   end
 
-  priv fn flag?(flags: Int, flag: Int) -> Bool
+  priv def flag?(flags: Int, flag: Int) -> Bool
     flags.band(flag) != 0
   end
 
-  priv fn parse(kind: Int, flags: Int, stream: Int, payload: Binary)
+  priv def parse(kind: Int, flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     cond
@@ -185,7 +185,7 @@ priv enum Frame
     end
   end
 
-  priv fn parse_continuation(flags: Int, stream: Int, payload: Binary)
+  priv def parse_continuation(flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     try Frame.require_stream(stream)
@@ -197,7 +197,7 @@ priv enum Frame
     }
   end
 
-  priv fn parse_data(flags: Int, stream: Int, payload: Binary)
+  priv def parse_data(flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     try Frame.require_stream(stream)
@@ -211,7 +211,7 @@ priv enum Frame
     }
   end
 
-  priv fn parse_goaway(stream: Int, payload: Binary) -> Frame ! ErrorCode
+  priv def parse_goaway(stream: Int, payload: Binary) -> Frame ! ErrorCode
     try Frame.require_connection(stream)
 
     match payload
@@ -228,7 +228,7 @@ priv enum Frame
   end
 
   # The priority fields of a HEADERS frame are read and dropped.
-  priv fn parse_headers(flags: Int, stream: Int, payload: Binary)
+  priv def parse_headers(flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     try Frame.require_stream(stream)
@@ -250,7 +250,7 @@ priv enum Frame
     }
   end
 
-  priv fn parse_ping(flags: Int, stream: Int, payload: Binary)
+  priv def parse_ping(flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     try Frame.require_connection(stream)
@@ -264,17 +264,17 @@ priv enum Frame
 
   # A PRIORITY frame of the wrong size is a stream error, so the size
   # check belongs to the connection.
-  priv fn parse_priority(stream: Int, payload: Binary) -> Frame ! ErrorCode
+  priv def parse_priority(stream: Int, payload: Binary) -> Frame ! ErrorCode
     try Frame.require_stream(stream)
     Frame.Priority{payload: payload, stream: stream}
   end
 
-  priv fn parse_push_promise(stream: Int, payload: Binary) -> Frame ! ErrorCode
+  priv def parse_push_promise(stream: Int, payload: Binary) -> Frame ! ErrorCode
     try Frame.require_stream(stream)
     Frame.PushPromise{payload: payload, stream: stream}
   end
 
-  priv fn parse_reset_stream(stream: Int, payload: Binary) -> Frame ! ErrorCode
+  priv def parse_reset_stream(stream: Int, payload: Binary) -> Frame ! ErrorCode
     try Frame.require_stream(stream)
 
     match payload
@@ -286,7 +286,7 @@ priv enum Frame
     end
   end
 
-  priv fn parse_settings(flags: Int, stream: Int, payload: Binary)
+  priv def parse_settings(flags: Int, stream: Int, payload: Binary)
     -> Frame ! ErrorCode
 
     try Frame.require_connection(stream)
@@ -313,7 +313,9 @@ priv enum Frame
     Frame.Settings{ack: ack, values: values}
   end
 
-  priv fn parse_window_update(stream: Int, payload: Binary) -> Frame ! ErrorCode
+  priv def parse_window_update(stream: Int, payload: Binary)
+    -> Frame ! ErrorCode
+
     match payload
       <<_reserved::1, increment::31>> ->
         Frame.WindowUpdate{increment: increment, stream: stream}
@@ -324,14 +326,14 @@ priv enum Frame
   end
 
   # Fails when a frame that belongs to the connection names a stream.
-  priv fn require_connection(stream: Int) ! ErrorCode
+  priv def require_connection(stream: Int) ! ErrorCode
     if stream != 0
       fail ErrorCode.ProtocolError
     end
   end
 
   # Fails when a frame that belongs to a stream names the connection.
-  priv fn require_stream(stream: Int) ! ErrorCode
+  priv def require_stream(stream: Int) ! ErrorCode
     if stream == 0
       fail ErrorCode.ProtocolError
     end
@@ -340,7 +342,7 @@ priv enum Frame
   # Returns the payload of a DATA or a HEADERS frame without its
   # padding. With the PADDED flag, the first byte is the length of
   # the padding at the end.
-  priv fn unpad(flags: Int, payload: Binary) -> Binary ! ErrorCode
+  priv def unpad(flags: Int, payload: Binary) -> Binary ! ErrorCode
     if not Frame.flag?(flags, FLAG_PADDED)
       return payload
     end

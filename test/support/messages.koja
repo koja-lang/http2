@@ -6,7 +6,7 @@ alias HTTP.Status
 alias HTTP.Version
 
 # A DATA frame with no padding.
-priv fn data_frame(stream: Int, data: Binary, end_stream: Bool) -> Frame
+priv def data_frame(stream: Int, data: Binary, end_stream: Bool) -> Frame
   Frame.Data{
     data: data,
     end_stream: end_stream,
@@ -16,7 +16,7 @@ priv fn data_frame(stream: Int, data: Binary, end_stream: Bool) -> Frame
 end
 
 # The pseudo headers of `GET https://example.com/`.
-priv fn get_fields -> List<(String, String)>
+priv def get_fields -> List<(String, String)>
   [
     (":method", "GET"),
     (":scheme", "https"),
@@ -26,8 +26,11 @@ priv fn get_fields -> List<(String, String)>
 end
 
 # A HEADERS frame that holds a whole header block.
-priv fn head_frame(stream: Int, pairs: List<(String, String)>, end_stream: Bool)
-  -> Frame
+priv def head_frame(
+  stream: Int,
+  pairs: List<(String, String)>,
+  end_stream: Bool,
+) -> Frame
 
   Frame.Headers{
     block: block_of(pairs),
@@ -38,7 +41,7 @@ priv fn head_frame(stream: Int, pairs: List<(String, String)>, end_stream: Bool)
 end
 
 # The pseudo headers of `POST https://example.com/upload`.
-priv fn post_fields -> List<(String, String)>
+priv def post_fields -> List<(String, String)>
   [
     (":method", "POST"),
     (":scheme", "https"),
@@ -49,7 +52,7 @@ end
 
 # A request to `https://example.com`, as a connection reports it and
 # as a client sends it.
-priv fn test_request(method: Method, target: String, body: Binary) -> Request
+priv def test_request(method: Method, target: String, body: Binary) -> Request
   Request{
     body: body,
     headers: Headers.new(),
@@ -61,7 +64,7 @@ end
 
 # A response with no headers, as a connection reports it and as a
 # server sends it.
-priv fn test_response(code: Int, body: Binary) -> Response
+priv def test_response(code: Int, body: Binary) -> Response
   Response{
     body: body,
     headers: Headers.new(),
