@@ -79,7 +79,7 @@ struct Session
 
   priv def answer(self, stream: StreamID, response: Response) -> Session
     self.collector = self.collector.discard(stream)
-    self.conn = self.conn.respond(stream, response) rescue _ -> self.conn
+    self.conn = self.conn.respond(stream, response) rescue _ -> self.conn end
     self
   end
 

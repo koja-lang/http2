@@ -42,7 +42,7 @@ priv struct Mapping
     _ = try Mapping.content_length(head.headers)
 
     method = Method.from_string(name)
-      rescue _ -> fail Mapping.Rejection.UnsupportedMethod(name)
+      rescue _ -> fail Mapping.Rejection.UnsupportedMethod(name) end
 
     Request{
       body: <<>>,
@@ -99,7 +99,7 @@ priv struct Mapping
       fail Mapping.Rejection.Malformed
     end
 
-    code = status.to_int() rescue _ -> fail Mapping.Rejection.Malformed
+    code = status.to_int() rescue _ -> fail Mapping.Rejection.Malformed end
     _ = try Mapping.content_length(head.headers)
 
     Response{
@@ -128,7 +128,7 @@ priv struct Mapping
   # Reads an authority into a URI that has only a host and a port.
   priv def authority(text: String) -> URI ! Mapping.Rejection
     parsed = URI.parse("//" <> text)
-      rescue _ -> fail Mapping.Rejection.Malformed
+      rescue _ -> fail Mapping.Rejection.Malformed end
 
     host_only = parsed.path.empty?() and parsed.query.none?()
       and parsed.fragment.none?() and parsed.userinfo.none?()
@@ -213,7 +213,7 @@ priv struct Mapping
         fail Mapping.Rejection.Malformed
       end
 
-      length = value.to_int() rescue _ -> fail Mapping.Rejection.Malformed
+      length = value.to_int() rescue _ -> fail Mapping.Rejection.Malformed end
 
       if found.or(length) != length
         fail Mapping.Rejection.Malformed
@@ -245,9 +245,10 @@ priv struct Mapping
     pseudo = true
 
     for field in fields
-      name = field.name.to_string() rescue _ -> fail Mapping.Rejection.Malformed
+      name = field.name.to_string()
+        rescue _ -> fail Mapping.Rejection.Malformed end
       value = field.value.to_string()
-        rescue _ -> fail Mapping.Rejection.Malformed
+        rescue _ -> fail Mapping.Rejection.Malformed end
 
       try Mapping.check_value(field.value)
 
@@ -355,7 +356,7 @@ priv struct Mapping
     # A path that starts with `//` reads as a host on its own, so
     # parse the path behind a placeholder host.
     origin = URI.parse("http://localhost" <> location)
-      rescue _ -> fail Mapping.Rejection.Malformed
+      rescue _ -> fail Mapping.Rejection.Malformed end
 
     Mapping.path_uri(origin.path, query)
   end
