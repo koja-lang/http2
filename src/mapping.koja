@@ -7,7 +7,7 @@ alias HTTP.Version
 
 # The headers that have a meaning only for one HTTP/1.1 connection.
 # HTTP/2 does not carry them.
-priv const CONNECTION_HEADERS: List<String> = [
+priv const CONNECTION_HEADERS = [
   "connection",
   "keep-alive",
   "proxy-connection",
@@ -39,7 +39,7 @@ priv struct Mapping
     end
 
     uri = try Mapping.request_uri(head, name)
-    _ = try Mapping.content_length(head.headers)
+    try Mapping.content_length(head.headers)
 
     method = Method.from_string(name)
       rescue _ -> fail Mapping.Rejection.UnsupportedMethod(name) end
@@ -100,7 +100,7 @@ priv struct Mapping
     end
 
     code = status.to_int() rescue _ -> fail Mapping.Rejection.Malformed end
-    _ = try Mapping.content_length(head.headers)
+    try Mapping.content_length(head.headers)
 
     Response{
       body: <<>>,

@@ -1,4 +1,4 @@
-priv const FRAME_TEST_MAX_SIZE: Int = 16384
+priv const FRAME_TEST_MAX_SIZE = 16384
 
 # Checks that a frame encodes to bytes that decode to the same frame.
 priv def assert_round_trip(frame: Frame) ! Test.Failure
@@ -28,8 +28,7 @@ end
 
 # What `Frame.decode` returns for a buffer that needs more bytes.
 priv def no_frame -> Result<Option<(Frame, Int)>, ErrorCode>
-  none: Option<(Frame, Int)> = Option.None
-  Result.Ok(none)
+  Result.Ok(Option.None)
 end
 
 test "a frame starts with a nine-byte header"

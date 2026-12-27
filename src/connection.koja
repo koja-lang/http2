@@ -3,35 +3,35 @@ alias HTTP.Request
 alias HTTP.Response
 
 # The largest frame payload that a `max_frame_size` setting can allow.
-priv const LARGEST_FRAME_SIZE: Int = 16777215
+priv const LARGEST_FRAME_SIZE = 16777215
 
 # The largest value that a setting can carry.
-priv const LARGEST_SETTING: Int = 4294967295
+priv const LARGEST_SETTING = 4294967295
 
 # The largest stream identifier.
-priv const LARGEST_STREAM: Int = 2147483647
+priv const LARGEST_STREAM = 2147483647
 
 # The number of reply frames that can wait for `take_output`. A reply
 # is a frame that the peer made the connection send.
-priv const MAX_QUEUED_REPLIES: Int = 1000
+priv const MAX_QUEUED_REPLIES = 1000
 
 # The number of streams that the peer can open and then reset before
 # a response, above the number of streams that ended in the usual way.
-priv const MAX_RAPID_RESETS: Int = 1000
+priv const MAX_RAPID_RESETS = 1000
 
 # The payload of the PING frames that `ping` sends.
-priv const PING_DATA: Binary = <<0, 0, 0, 0, 0, 0, 0, 0>>
+priv const PING_DATA = <<0, 0, 0, 0, 0, 0, 0, 0>>
 
-priv const SETTING_ENABLE_PUSH: Int = 2
-priv const SETTING_HEADER_TABLE_SIZE: Int = 1
-priv const SETTING_INITIAL_WINDOW_SIZE: Int = 4
-priv const SETTING_MAX_CONCURRENT_STREAMS: Int = 3
-priv const SETTING_MAX_FRAME_SIZE: Int = 5
-priv const SETTING_MAX_HEADER_LIST_SIZE: Int = 6
+priv const SETTING_ENABLE_PUSH = 2
+priv const SETTING_HEADER_TABLE_SIZE = 1
+priv const SETTING_INITIAL_WINDOW_SIZE = 4
+priv const SETTING_MAX_CONCURRENT_STREAMS = 3
+priv const SETTING_MAX_FRAME_SIZE = 5
+priv const SETTING_MAX_HEADER_LIST_SIZE = 6
 
 # The smallest frame payload that a `max_frame_size` setting can
 # allow. It is also the size that applies before a setting arrives.
-priv const SMALLEST_FRAME_SIZE: Int = 16384
+priv const SMALLEST_FRAME_SIZE = 16384
 
 # The core that `ClientConnection` and `ServerConnection` share. It is
 # one end of an HTTP/2 connection as a value. It takes the bytes that
@@ -258,7 +258,7 @@ struct Connection
     self.buffer = <<>>
     self.closed = true
     self.order = []
-    self.streams = Map.new()
+    self.streams = [:]
     self.emit(Connection.Event.Closed(code))
   end
 

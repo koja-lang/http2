@@ -1,6 +1,6 @@
 # The static table of RFC 7541 appendix A. The entry at list position
 # 0 has index 1.
-priv const STATIC_TABLE: List<HPACK.Field> = [
+priv const STATIC_TABLE = [
   HPACK.Field{name: <<":authority">>, value: <<>>},
   HPACK.Field{name: <<":method">>, value: <<"GET">>},
   HPACK.Field{name: <<":method">>, value: <<"POST">>},
@@ -66,4 +66,4 @@ priv const STATIC_TABLE: List<HPACK.Field> = [
 
 # The number of entries in the static table. The dynamic table starts
 # at the next index.
-priv const STATIC_TABLE_SIZE: Int = 61
+priv const STATIC_TABLE_SIZE = 61

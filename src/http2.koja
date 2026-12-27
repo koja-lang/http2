@@ -7,4 +7,4 @@ first bytes of a connection with this value. The server then gives
 those bytes to `ServerConnection.read`, which reads the preface
 itself.
 """
-const PREFACE: Binary = <<"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n">>
+const PREFACE = <<"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n">>

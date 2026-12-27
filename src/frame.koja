@@ -1,22 +1,22 @@
-priv const FLAG_ACK: Int = 0x1
-priv const FLAG_END_HEADERS: Int = 0x4
-priv const FLAG_END_STREAM: Int = 0x1
-priv const FLAG_PADDED: Int = 0x8
-priv const FLAG_PRIORITY: Int = 0x20
-priv const FRAME_HEADER_SIZE: Int = 9
-priv const KIND_CONTINUATION: Int = 9
-priv const KIND_DATA: Int = 0
-priv const KIND_GOAWAY: Int = 7
-priv const KIND_HEADERS: Int = 1
-priv const KIND_PING: Int = 6
-priv const KIND_PRIORITY: Int = 2
-priv const KIND_PUSH_PROMISE: Int = 5
-priv const KIND_RESET_STREAM: Int = 3
-priv const KIND_SETTINGS: Int = 4
-priv const KIND_WINDOW_UPDATE: Int = 8
+priv const FLAG_ACK = 0x1
+priv const FLAG_END_HEADERS = 0x4
+priv const FLAG_END_STREAM = 0x1
+priv const FLAG_PADDED = 0x8
+priv const FLAG_PRIORITY = 0x20
+priv const FRAME_HEADER_SIZE = 9
+priv const KIND_CONTINUATION = 9
+priv const KIND_DATA = 0
+priv const KIND_GOAWAY = 7
+priv const KIND_HEADERS = 1
+priv const KIND_PING = 6
+priv const KIND_PRIORITY = 2
+priv const KIND_PUSH_PROMISE = 5
+priv const KIND_RESET_STREAM = 3
+priv const KIND_SETTINGS = 4
+priv const KIND_WINDOW_UPDATE = 8
 
 # The size of the priority fields that a HEADERS frame can carry.
-priv const PRIORITY_SIZE: Int = 5
+priv const PRIORITY_SIZE = 5
 
 # One HTTP/2 frame, as RFC 9113 section 6 defines it. The ten variants
 # with a name are the ten frame types. `Unknown` is a frame of any

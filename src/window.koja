@@ -1,9 +1,9 @@
 # The flow control window that every connection and every stream
 # starts with, from RFC 9113 section 6.9.2.
-priv const DEFAULT_WINDOW: Int = 65535
+priv const DEFAULT_WINDOW = 65535
 
 # The largest flow control window, which is 2^31 - 1.
-priv const MAX_WINDOW: Int = 2147483647
+priv const MAX_WINDOW = 2147483647
 
 # The flow control arithmetic of RFC 9113 section 5.2, for one
 # direction of a connection or of a stream. `size` is the number of

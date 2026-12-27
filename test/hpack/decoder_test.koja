@@ -1,4 +1,4 @@
-priv const DECODER_TEST_LIST_SIZE: Int = 65536
+priv const DECODER_TEST_LIST_SIZE = 65536
 
 # Decodes one block from hex text. The block must give a list of
 # fields.

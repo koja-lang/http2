@@ -1,11 +1,11 @@
 # The largest dynamic table that the encoder uses, whatever the peer
 # allows.
-priv const ENCODER_MAX_TABLE_SIZE: Int = 4096
+priv const ENCODER_MAX_TABLE_SIZE = 4096
 
 # The names of the fields whose values the encoder keeps out of every
 # table. A value in a table lets an attacker test guesses against the
 # size of the compressed block.
-priv const SENSITIVE_NAMES: List<Binary> = [
+priv const SENSITIVE_NAMES = [
   <<"authorization">>,
   <<"cookie">>,
   <<"proxy-authorization">>,

@@ -1,6 +1,6 @@
 # The code of each symbol, from RFC 7541 appendix B. The list position
 # is the symbol. Position 256 is the end of string symbol.
-priv const HUFFMAN_CODES: List<Int> = [
+priv const HUFFMAN_CODES = [
   0x1ff8,
   0x7fffd8,
   0xfffffe2,
@@ -262,7 +262,7 @@ priv const HUFFMAN_CODES: List<Int> = [
 
 # The number of codes of each bit length. The list position is the
 # bit length, from 0 to 30.
-priv const HUFFMAN_COUNTS: List<Int> = [
+priv const HUFFMAN_COUNTS = [
   0,
   0,
   0,
@@ -297,11 +297,11 @@ priv const HUFFMAN_COUNTS: List<Int> = [
 ]
 
 # The end of string symbol. Its code must not appear in a string.
-priv const HUFFMAN_END: Int = 256
+priv const HUFFMAN_END = 256
 
 # The bit length of the code of each symbol. The list position is the
 # symbol.
-priv const HUFFMAN_LENGTHS: List<Int> = [
+priv const HUFFMAN_LENGTHS = [
   13,
   23,
   28,
@@ -562,12 +562,12 @@ priv const HUFFMAN_LENGTHS: List<Int> = [
 ]
 
 # The longest code, in bits.
-priv const HUFFMAN_MAX_LENGTH: Int = 30
+priv const HUFFMAN_MAX_LENGTH = 30
 
 # Every symbol, sorted by the bit length of its code and then by the
 # symbol. The code is canonical, so this order is also the order of
 # the codes.
-priv const HUFFMAN_SYMBOLS: List<Int> = [
+priv const HUFFMAN_SYMBOLS = [
   48,
   49,
   50,
