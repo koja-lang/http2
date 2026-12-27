@@ -12,7 +12,7 @@ struct StreamID: Hash
   @doc """
   Returns the hash of the stream number.
   """
-  fn hash(self) -> Int
+  def hash(self) -> Int
     self.value.hash()
   end
 end

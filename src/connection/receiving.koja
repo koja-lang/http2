@@ -4,7 +4,7 @@ extend Connection
   # Opens a stream of the peer for a request that arrived on a
   # server. A request that breaks a rule gets RST_STREAM, and the
   # owner does not hear about it.
-  priv fn accept(self, id: Int, end_stream: Bool, fields: List<HPACK.Field>)
+  priv def accept(self, id: Int, end_stream: Bool, fields: List<HPACK.Field>)
     -> Connection
 
     stream = Stream.new(self.initial_window(), self.peer_window)
@@ -41,7 +41,7 @@ extend Connection
   # Puts the settings of this end into effect, after the peer
   # acknowledged them. Each open stream gets the difference between
   # the new initial window size and the old one.
-  priv fn acknowledge(self) -> Connection
+  priv def acknowledge(self) -> Connection
     delta = self.settings.initial_window_size - DEFAULT_WINDOW
     self.acked = true
     self.decoder = self.decoder.set_max_table_size(
@@ -64,7 +64,7 @@ extend Connection
 
   # Puts one setting of the peer into effect. Fails with the code of
   # a connection error for a value that the protocol does not allow.
-  priv fn apply_setting(self, identifier: Int, value: Int)
+  priv def apply_setting(self, identifier: Int, value: Int)
     -> Connection ! ErrorCode
 
     cond
@@ -96,7 +96,7 @@ extend Connection
     self
   end
 
-  priv fn apply_settings(self, values: List<(Int, Int)>)
+  priv def apply_settings(self, values: List<(Int, Int)>)
     -> Connection ! ErrorCode
 
     conn = self
@@ -110,7 +110,7 @@ extend Connection
 
   # Returns the code of the stream error that a DATA frame is, or
   # `Option.None` for a frame that the stream can take.
-  priv fn body_error(self, stream: Stream, size: Int) -> Option<ErrorCode>
+  priv def body_error(self, stream: Stream, size: Int) -> Option<ErrorCode>
     client = self.role == Connection.Role.Client
 
     cond
@@ -130,7 +130,7 @@ extend Connection
 
   # Counts a stream that the peer opened and then reset before a
   # response. Too many of them are a connection error.
-  priv fn count_reset(self) -> Connection
+  priv def count_reset(self) -> Connection
     self.rapid_resets += 1
 
     self.rapid_resets > MAX_RAPID_RESETS
@@ -143,7 +143,7 @@ extend Connection
   #
   # A client whose response is complete has no use for the rest of
   # its request, so it cancels a stream that still holds body bytes.
-  priv fn end_remote(self, id: Int, stream: Stream) -> Connection
+  priv def end_remote(self, id: Int, stream: Stream) -> Connection
     if not stream.complete?()
       return self.fail_stream(id, ErrorCode.ProtocolError)
     end
@@ -167,7 +167,7 @@ extend Connection
 
   # Decodes the header block that is now complete, and acts on its
   # fields as a request or as a response.
-  priv fn finish_block(self) -> Connection
+  priv def finish_block(self) -> Connection
     match self.block
       Option.Some(block) ->
         limit = self.settings.max_header_list_size
@@ -192,12 +192,12 @@ extend Connection
 
   # Tells if a server has as many streams as it announced that it
   # takes.
-  priv fn full?(self) -> Bool
+  priv def full?(self) -> Bool
     self.acked and self.streams.length() >= self.settings.max_concurrent_streams
   end
 
   # Takes the body bytes of a DATA frame for an open stream.
-  priv fn on_body(
+  priv def on_body(
     self,
     id: Int,
     stream: Stream,
@@ -227,7 +227,7 @@ extend Connection
     end_stream ? conn.end_remote(id, filled) : conn
   end
 
-  priv fn on_continuation(self, bytes: Binary, end_headers: Bool, id: Int)
+  priv def on_continuation(self, bytes: Binary, end_headers: Bool, id: Int)
     -> Connection
 
     match self.block
@@ -250,7 +250,7 @@ extend Connection
   # also when its stream is gone. The bytes for a stream that is gone
   # are dropped, because the peer can send them before it learns that
   # the stream ended.
-  priv fn on_data(self, data: Binary, end_stream: Bool, size: Int, id: Int)
+  priv def on_data(self, data: Binary, end_stream: Bool, size: Int, id: Int)
     -> Connection
 
     if not self.receive_window.covers?(size)
@@ -273,7 +273,7 @@ extend Connection
   # The peer takes no new streams. A client learns which of its
   # streams the peer did not process, and each of them ends with
   # `RefusedStream`. A code other than `NoError` closes the connection.
-  priv fn on_goaway(self, code: ErrorCode, last_stream: Int) -> Connection
+  priv def on_goaway(self, code: ErrorCode, last_stream: Int) -> Connection
     conn = self
     conn.peer_going_away = true
 
@@ -293,7 +293,7 @@ extend Connection
   end
 
   # Takes the head of a response on a client.
-  priv fn on_head(
+  priv def on_head(
     self,
     id: Int,
     end_stream: Bool,
@@ -335,7 +335,7 @@ extend Connection
     end
   end
 
-  priv fn on_headers(
+  priv def on_headers(
     self,
     bytes: Binary,
     end_headers: Bool,
@@ -352,7 +352,7 @@ extend Connection
     end_headers ? self.finish_block() : self
   end
 
-  priv fn on_ping(self, ack: Bool, data: Binary) -> Connection
+  priv def on_ping(self, ack: Bool, data: Binary) -> Connection
     ack
       ? self.emit(Connection.Event.Pong)
       : self.reply(Frame.Ping{ack: true, data: data})
@@ -360,7 +360,7 @@ extend Connection
 
   # The priority scheme is deprecated, so a PRIORITY frame is read
   # and dropped. Its size is still checked.
-  priv fn on_priority(self, payload: Binary, id: Int) -> Connection
+  priv def on_priority(self, payload: Binary, id: Int) -> Connection
     payload.byte_size() == PRIORITY_SIZE
       ? self
       : self.fail_stream(id, ErrorCode.FrameSizeError)
@@ -369,7 +369,7 @@ extend Connection
   # Takes a header block on a server. It is a new request, or the
   # trailers of a request that is open. A block for a stream that is
   # gone is dropped after the decoder read it.
-  priv fn on_request(
+  priv def on_request(
     self,
     id: Int,
     end_stream: Bool,
@@ -402,7 +402,7 @@ extend Connection
   end
 
   # The peer canceled a stream.
-  priv fn on_reset(self, code: ErrorCode, id: Int) -> Connection
+  priv def on_reset(self, code: ErrorCode, id: Int) -> Connection
     if self.idle?(id)
       return self.fail_connection(ErrorCode.ProtocolError)
     end
@@ -430,7 +430,7 @@ extend Connection
 
   # Takes a header block on a client. It is the head of a response,
   # or the trailers of a response whose head arrived.
-  priv fn on_response(
+  priv def on_response(
     self,
     id: Int,
     end_stream: Bool,
@@ -452,7 +452,7 @@ extend Connection
   # An acknowledgment puts the settings of this end into effect. Any
   # other SETTINGS frame carries settings of the peer, and gets an
   # acknowledgment. A larger window can let held body bytes go.
-  priv fn on_settings(self, ack: Bool, values: List<(Int, Int)>) -> Connection
+  priv def on_settings(self, ack: Bool, values: List<(Int, Int)>) -> Connection
     if ack
       return self.acked ? self : self.acknowledge()
     end
@@ -469,7 +469,7 @@ extend Connection
 
   # Trailers are decoded, because the state of the decoder depends on
   # them, and then dropped. They must end the stream.
-  priv fn on_trailers(self, id: Int, end_stream: Bool, stream: Stream)
+  priv def on_trailers(self, id: Int, end_stream: Bool, stream: Stream)
     -> Connection
 
     cond
@@ -486,7 +486,7 @@ extend Connection
 
   # The peer opened a window. Stream 0 is the window of the
   # connection. More window can let held body bytes go.
-  priv fn on_window_update(self, increment: Int, id: Int) -> Connection
+  priv def on_window_update(self, increment: Int, id: Int) -> Connection
     if id == 0
       if increment == 0
         return self.fail_connection(ErrorCode.ProtocolError)
@@ -512,7 +512,7 @@ extend Connection
     end
   end
 
-  priv fn open_window(self, id: Int, stream: Stream, increment: Int)
+  priv def open_window(self, id: Int, stream: Stream, increment: Int)
     -> Connection
 
     if increment == 0
@@ -530,13 +530,13 @@ extend Connection
   end
 
   # Answers a request with RST_STREAM before it becomes a stream.
-  priv fn refuse(self, id: Int, code: ErrorCode) -> Connection
+  priv def refuse(self, id: Int, code: ErrorCode) -> Connection
     self.reply(Frame.ResetStream{code: code, stream: id})
   end
 
   # Puts a new initial window size of the peer into effect. Each open
   # stream gets the difference between the new size and the old one.
-  priv fn set_peer_window(self, value: Int) -> Connection ! ErrorCode
+  priv def set_peer_window(self, value: Int) -> Connection ! ErrorCode
     if value > MAX_WINDOW
       fail ErrorCode.FlowControlError
     end
@@ -560,7 +560,7 @@ extend Connection
 
   # Stores a stream whose head just arrived, and ends the side of the
   # peer when the head was also the end of its message.
-  priv fn start(self, id: Int, end_stream: Bool, stream: Stream) -> Connection
+  priv def start(self, id: Int, end_stream: Bool, stream: Stream) -> Connection
     conn = self.put(id, stream)
     end_stream ? conn.end_remote(id, stream) : conn
   end

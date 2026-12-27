@@ -21,7 +21,7 @@ enum Error
   @doc """
   Returns a human-readable description of the error.
   """
-  fn message(self) -> String
+  def message(self) -> String
     match self
       Error.Closed -> "the connection is closed"
       Error.GoingAway -> "the connection takes no new streams"

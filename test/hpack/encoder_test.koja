@@ -1,5 +1,5 @@
 # An encoder with the dynamic table of the RFC 7541 response examples.
-priv fn small_encoder -> HPACK.Encoder
+priv def small_encoder -> HPACK.Encoder
   HPACK.Encoder{table: HPACK.Table.new(256)}
 end
 

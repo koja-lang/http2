@@ -26,7 +26,7 @@ struct ClientConnection
   value that the protocol does not allow moves to the nearest value
   that it does.
   """
-  fn new(settings: Settings) -> ClientConnection
+  def new(settings: Settings) -> ClientConnection
     ClientConnection{core: Connection.new(Connection.Role.Client, settings)}
   end
 
@@ -34,7 +34,7 @@ struct ClientConnection
   Returns the number of streams that are open. A stream is open from
   `request` until its `End` or `Reset` event, or until `reset`.
   """
-  fn open_streams(self) -> Int
+  def open_streams(self) -> Int
     self.core.open_streams()
   end
 
@@ -42,7 +42,7 @@ struct ClientConnection
   Queues a PING frame. A `Pong` event reports the answer. The
   connection has no clock, so the owner decides how long to wait.
   """
-  fn ping(self) -> ClientConnection
+  def ping(self) -> ClientConnection
     self.core = self.core.ping()
     self
   end
@@ -58,7 +58,7 @@ struct ClientConnection
   returns a `Closed` event. The owner then writes the output and
   closes the socket. A closed connection reads no bytes.
   """
-  fn read(self, bytes: Binary)
+  def read(self, bytes: Binary)
     -> (ClientConnection, List<ClientConnection.Event>)
 
     (core, events) = self.core.read(bytes)
@@ -90,7 +90,7 @@ struct ClientConnection
   - `Error.TooManyStreams` when the stream limit of the server is
     reached.
   """
-  fn request(self, request: Request) -> (ClientConnection, StreamID) ! Error
+  def request(self, request: Request) -> (ClientConnection, StreamID) ! Error
     (core, stream) = try self.core.request(request)
     self.core = core
     (self, stream)
@@ -100,7 +100,7 @@ struct ClientConnection
   Cancels one stream with RST_STREAM. No event comes for the stream
   after this. A stream that is not open is ignored.
   """
-  fn reset(self, stream: StreamID, code: ErrorCode) -> ClientConnection
+  def reset(self, stream: StreamID, code: ErrorCode) -> ClientConnection
     self.core = self.core.reset(stream, code)
     self
   end
@@ -111,7 +111,7 @@ struct ClientConnection
   The connection closes when the last of them ends, or at once when
   none is open, and the next `read` returns `Closed(NoError)`.
   """
-  fn shut_down(self) -> ClientConnection
+  def shut_down(self) -> ClientConnection
     self.core = self.core.shut_down()
     self
   end
@@ -120,7 +120,7 @@ struct ClientConnection
   Returns the bytes to send to the server and clears them. The owner
   writes them to its socket when it chooses to.
   """
-  fn take_output(self) -> (ClientConnection, Binary)
+  def take_output(self) -> (ClientConnection, Binary)
     (core, output) = self.core.take_output()
     self.core = core
     (self, output)
@@ -128,7 +128,9 @@ struct ClientConnection
 
   # Makes the events of a client from the events of the core. The
   # core of a client reports no request, so those events are left out.
-  priv fn events(events: List<Connection.Event>) -> List<ClientConnection.Event>
+  priv def events(events: List<Connection.Event>)
+    -> List<ClientConnection.Event>
+
     result: List<ClientConnection.Event> = []
 
     for event in events

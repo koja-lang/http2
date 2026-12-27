@@ -102,7 +102,7 @@ struct Connection
   # Returns a connection that has its first frames in its output. A
   # client starts with the preface. Both ends announce `settings`,
   # with each value moved into the range that the protocol allows.
-  fn new(role: Connection.Role, settings: Settings) -> Connection
+  def new(role: Connection.Role, settings: Settings) -> Connection
     conn = Connection{
       preface: role == Connection.Role.Server,
       role: role,
@@ -117,18 +117,18 @@ struct Connection
   end
 
   # Returns the number of streams that are open.
-  fn open_streams(self) -> Int
+  def open_streams(self) -> Int
     self.streams.length()
   end
 
   # Queues a PING frame. A `Pong` event reports the answer.
-  fn ping(self) -> Connection
+  def ping(self) -> Connection
     self.closed ? self : self.send(Frame.Ping{ack: false, data: PING_DATA})
   end
 
   # Takes bytes from the peer and returns the events that they
   # caused. A closed connection reads no bytes.
-  fn read(self, bytes: Binary) -> (Connection, List<Connection.Event>)
+  def read(self, bytes: Binary) -> (Connection, List<Connection.Event>)
     conn = self
 
     if not conn.closed
@@ -142,7 +142,7 @@ struct Connection
   end
 
   # Opens a stream and queues a request on it.
-  fn request(self, request: Request) -> (Connection, StreamID) ! Error
+  def request(self, request: Request) -> (Connection, StreamID) ! Error
     if self.closed
       fail Error.Closed
     end
@@ -172,7 +172,7 @@ struct Connection
   end
 
   # Cancels one stream. The owner gets no `Reset` event for it.
-  fn reset(self, stream: StreamID, code: ErrorCode) -> Connection
+  def reset(self, stream: StreamID, code: ErrorCode) -> Connection
     self.streams.has?(stream.value)
       ? self.cancel(stream.value, code).settle()
       : self
@@ -180,7 +180,7 @@ struct Connection
 
   # Queues the response to the request on a stream. The owner gets no
   # more events for the stream.
-  fn respond(self, stream: StreamID, response: Response) -> Connection ! Error
+  def respond(self, stream: StreamID, response: Response) -> Connection ! Error
     if self.closed
       fail Error.Closed
     end
@@ -201,7 +201,7 @@ struct Connection
 
   # Queues a GOAWAY frame with no error. The connection takes no new
   # streams, and it closes when its last stream ends.
-  fn shut_down(self) -> Connection
+  def shut_down(self) -> Connection
     if self.closed or self.going_away
       return self
     end
@@ -218,7 +218,7 @@ struct Connection
   end
 
   # Returns the bytes to send to the peer and clears them.
-  fn take_output(self) -> (Connection, Binary)
+  def take_output(self) -> (Connection, Binary)
     output = self.output
     self.output = <<>>
     self.replies = 0
@@ -226,12 +226,12 @@ struct Connection
   end
 
   # Sends RST_STREAM for a stream and forgets the stream.
-  priv fn cancel(self, id: Int, code: ErrorCode) -> Connection
+  priv def cancel(self, id: Int, code: ErrorCode) -> Connection
     self.send(Frame.ResetStream{code: code, stream: id}).drop(id)
   end
 
   # Moves each setting into the range that the protocol allows.
-  priv fn clamp(settings: Settings) -> Settings
+  priv def clamp(settings: Settings) -> Settings
     frame_size = settings.max_frame_size
     list_size = settings.max_header_list_size
     streams = settings.max_concurrent_streams
@@ -253,7 +253,7 @@ struct Connection
 
   # Ends the connection. It forgets its streams and reads no more
   # bytes. The next `read` returns the `Closed` event.
-  priv fn close(self, code: ErrorCode) -> Connection
+  priv def close(self, code: ErrorCode) -> Connection
     self.block = Option.None
     self.buffer = <<>>
     self.closed = true
@@ -263,13 +263,13 @@ struct Connection
   end
 
   # Forgets a stream.
-  priv fn drop(self, id: Int) -> Connection
+  priv def drop(self, id: Int) -> Connection
     self.order = self.order.filter(other -> other != id)
     self.streams = self.streams.remove(id)
     self
   end
 
-  priv fn emit(self, event: Connection.Event) -> Connection
+  priv def emit(self, event: Connection.Event) -> Connection
     self.events = self.events.append(event)
     self
   end
@@ -277,7 +277,7 @@ struct Connection
   # Tells if a frame can arrive now. The first frame of the peer is
   # SETTINGS, and only CONTINUATION can follow a header block that
   # did not end.
-  priv fn expected?(self, frame: Frame) -> Bool
+  priv def expected?(self, frame: Frame) -> Bool
     match frame
       Frame.Continuation{stream: _} ->
         self.block.some?()
@@ -292,7 +292,7 @@ struct Connection
 
   # Ends the connection for an error of the peer. Queues a GOAWAY
   # frame with the code.
-  priv fn fail_connection(self, code: ErrorCode) -> Connection
+  priv def fail_connection(self, code: ErrorCode) -> Connection
     self.send(
       Frame.GoAway{code: code, debug: <<>>, last_stream: self.accepted_stream},
     ).close(code)
@@ -301,7 +301,7 @@ struct Connection
   # Ends one stream for an error of the peer. Queues RST_STREAM with
   # the code. The owner gets a `Reset` event when it knows the stream
   # and still gets events for it.
-  priv fn fail_stream(self, id: Int, code: ErrorCode) -> Connection
+  priv def fail_stream(self, id: Int, code: ErrorCode) -> Connection
     conn = self.reply(Frame.ResetStream{code: code, stream: id})
 
     match conn.streams.get(id)
@@ -315,7 +315,7 @@ struct Connection
   end
 
   # Forgets a stream that both ends finished.
-  priv fn finish(self, id: Int) -> Connection
+  priv def finish(self, id: Int) -> Connection
     if self.rapid_resets > 0
       self.rapid_resets -= 1
     end
@@ -324,7 +324,7 @@ struct Connection
   end
 
   # Acts on one frame of the peer.
-  priv fn handle(self, frame: Frame) -> Connection
+  priv def handle(self, frame: Frame) -> Connection
     if not self.expected?(frame)
       return self.fail_connection(ErrorCode.ProtocolError)
     end
@@ -373,7 +373,7 @@ struct Connection
   # Tells if no frame opened a stream yet. A client opens the odd
   # streams, and no end opens the even streams, because the package
   # has no server push.
-  priv fn idle?(self, id: Int) -> Bool
+  priv def idle?(self, id: Int) -> Bool
     cond
       id % 2 == 0 -> true
       self.role == Connection.Role.Client -> id >= self.next_stream
@@ -383,19 +383,19 @@ struct Connection
 
   # The receive window that a new stream gets. The setting of this
   # end applies after the peer acknowledges it.
-  priv fn initial_window(self) -> Int
+  priv def initial_window(self) -> Int
     self.acked ? self.settings.initial_window_size : DEFAULT_WINDOW
   end
 
   # The largest frame payload that the peer can send. The setting of
   # this end applies after the peer acknowledges it.
-  priv fn max_frame_size(self) -> Int
+  priv def max_frame_size(self) -> Int
     self.acked ? self.settings.max_frame_size : SMALLEST_FRAME_SIZE
   end
 
   # Stores a stream, and records its place in the order when it is
   # new.
-  priv fn put(self, id: Int, stream: Stream) -> Connection
+  priv def put(self, id: Int, stream: Stream) -> Connection
     if not self.streams.has?(id)
       self.order = self.order.append(id)
     end
@@ -406,7 +406,7 @@ struct Connection
 
   # Acts on each complete frame in the buffer, and keeps the bytes of
   # a frame that did not arrive in full.
-  priv fn read_frames(self) -> Connection
+  priv def read_frames(self) -> Connection
     conn = self
     position = 0
 
@@ -434,7 +434,7 @@ struct Connection
 
   # Takes the client preface off the buffer of a server. Bytes that
   # cannot start the preface are a connection error.
-  priv fn read_preface(self) -> Connection
+  priv def read_preface(self) -> Connection
     if not self.preface
       return self
     end
@@ -460,7 +460,7 @@ struct Connection
   # Queues a frame that the peer made the connection send. A peer
   # that causes too many of them before the owner takes the output
   # gets a connection error.
-  priv fn reply(self, frame: Frame) -> Connection
+  priv def reply(self, frame: Frame) -> Connection
     self.replies += 1
 
     self.replies > MAX_QUEUED_REPLIES
@@ -471,7 +471,7 @@ struct Connection
   # Gives the peer back the window for the body bytes that arrived,
   # with one WINDOW_UPDATE frame for the connection and one for each
   # stream that got bytes.
-  priv fn return_credit(self) -> Connection
+  priv def return_credit(self) -> Connection
     if self.closed or self.credit == 0
       return self
     end
@@ -498,14 +498,14 @@ struct Connection
     conn
   end
 
-  priv fn send(self, frame: Frame) -> Connection
+  priv def send(self, frame: Frame) -> Connection
     self.output = self.output <> frame.encode()
     self
   end
 
   # The settings that the first SETTINGS frame announces. A client
   # also turns server push off.
-  priv fn setting_values(self) -> List<(Int, Int)>
+  priv def setting_values(self) -> List<(Int, Int)>
     values = [(SETTING_HEADER_TABLE_SIZE, self.settings.header_table_size)]
 
     if self.role == Connection.Role.Client
@@ -524,7 +524,7 @@ struct Connection
 
   # Closes the connection with no error when one end sent GOAWAY and
   # the last stream ended.
-  priv fn settle(self) -> Connection
+  priv def settle(self) -> Connection
     leaving = self.going_away or self.peer_going_away
 
     leaving and self.streams.empty?() and not self.closed
@@ -532,7 +532,7 @@ struct Connection
       : self
   end
 
-  priv fn within(value: Int, low: Int, high: Int) -> Int
+  priv def within(value: Int, low: Int, high: Int) -> Int
     cond
       value < low -> low
       value > high -> high

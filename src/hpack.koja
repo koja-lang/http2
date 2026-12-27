@@ -13,7 +13,7 @@ struct HPACK
   #
   # An integer can run for five more bytes after its first, which
   # covers every value below 2^35.
-  fn decode_integer(bytes: Binary, position: Int, prefix: Int)
+  def decode_integer(bytes: Binary, position: Int, prefix: Int)
     -> (Int, Int) ! ErrorCode
 
     limit = 1.bsl(prefix) - 1
@@ -46,7 +46,7 @@ struct HPACK
   # Reads the string that starts at `position`, as RFC 7541 section
   # 5.2 defines it, and decodes its Huffman code when it has one.
   # Returns the bytes of the string and the position after it.
-  fn decode_string(bytes: Binary, position: Int) -> (Binary, Int) ! ErrorCode
+  def decode_string(bytes: Binary, position: Int) -> (Binary, Int) ! ErrorCode
     first = try HPACK.byte_at(bytes, position)
     (length, start) = try HPACK.decode_integer(bytes, position, 7)
 
@@ -65,7 +65,7 @@ struct HPACK
 
   # Writes an integer. `flags` holds the high bits of the first byte,
   # which are the bits above `prefix`.
-  fn encode_integer(value: Int, prefix: Int, flags: Int) -> Binary
+  def encode_integer(value: Int, prefix: Int, flags: Int) -> Binary
     limit = 1.bsl(prefix) - 1
 
     if value < limit
@@ -84,7 +84,7 @@ struct HPACK
   end
 
   # Writes a string, with the Huffman code when that is shorter.
-  fn encode_string(text: Binary) -> Binary
+  def encode_string(text: Binary) -> Binary
     coded_size = HPACK.Huffman.encoded_size(text)
 
     if coded_size < text.byte_size()
@@ -95,7 +95,7 @@ struct HPACK
     HPACK.encode_integer(text.byte_size(), 7, 0) <> text
   end
 
-  priv fn byte_at(bytes: Binary, position: Int) -> Int ! ErrorCode
+  priv def byte_at(bytes: Binary, position: Int) -> Int ! ErrorCode
     try bytes.at(position).or_err(ErrorCode.CompressionError)
   end
 end

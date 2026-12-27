@@ -836,7 +836,7 @@ priv struct HPACK.Huffman
   # The code is canonical, so the decoder needs no tree. It reads one
   # bit at a time. `first` is the first code of the current length and
   # `index` is the position of that code in `HUFFMAN_SYMBOLS`.
-  fn decode(text: Binary) -> Binary ! ErrorCode
+  def decode(text: Binary) -> Binary ! ErrorCode
     code = 0
     first = 0
     index = 0
@@ -887,7 +887,7 @@ priv struct HPACK.Huffman
   end
 
   # Encodes a string, and fills the last byte with ones.
-  fn encode(text: Binary) -> Binary
+  def encode(text: Binary) -> Binary
     bits = 0
     held = 0
     out = <<>>
@@ -917,7 +917,7 @@ priv struct HPACK.Huffman
   end
 
   # Returns the number of bytes that `encode` gives for a string.
-  fn encoded_size(text: Binary) -> Int
+  def encoded_size(text: Binary) -> Int
     bits = 0
     position = 0
     size = text.byte_size()

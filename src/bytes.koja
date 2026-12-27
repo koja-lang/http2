@@ -2,13 +2,13 @@
 # so it cannot name an empty cut. These functions take a count.
 
 # Returns the bytes of `buffer` after its first `count` bytes.
-priv fn drop_bytes(buffer: Binary, count: Int) -> Binary
+priv def drop_bytes(buffer: Binary, count: Int) -> Binary
   slice_bytes(buffer, count, buffer.byte_size() - count)
 end
 
 # Returns `count` bytes of `buffer` from `start`, or no bytes when
 # `count` is not positive.
-priv fn slice_bytes(buffer: Binary, start: Int, count: Int) -> Binary
+priv def slice_bytes(buffer: Binary, start: Int, count: Int) -> Binary
   if count <= 0
     return <<>>
   end

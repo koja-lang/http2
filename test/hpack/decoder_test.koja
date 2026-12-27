@@ -2,7 +2,7 @@ priv const DECODER_TEST_LIST_SIZE: Int = 65536
 
 # Decodes one block from hex text. The block must give a list of
 # fields.
-priv fn decode_block(decoder: HPACK.Decoder, text: String)
+priv def decode_block(decoder: HPACK.Decoder, text: String)
   -> (HPACK.Decoder, List<HPACK.Field>) ! Test.Failure
 
   result = decoder.decode(hex(text), DECODER_TEST_LIST_SIZE)
@@ -11,16 +11,16 @@ priv fn decode_block(decoder: HPACK.Decoder, text: String)
 end
 
 # The error that a decoder gives for a block from hex text.
-priv fn decode_error(text: String) -> Option<ErrorCode>
+priv def decode_error(text: String) -> Option<ErrorCode>
   HPACK.Decoder{}.decode(hex(text), DECODER_TEST_LIST_SIZE).err()
 end
 
 # A decoder with the dynamic table of the RFC 7541 response examples.
-priv fn small_decoder -> HPACK.Decoder
+priv def small_decoder -> HPACK.Decoder
   HPACK.Decoder{max_table_size: 256, table: HPACK.Table.new(256)}
 end
 
-priv fn first_response -> List<HPACK.Field>
+priv def first_response -> List<HPACK.Field>
   hpack_fields(
     [
       (":status", "302"),
@@ -31,7 +31,7 @@ priv fn first_response -> List<HPACK.Field>
   )
 end
 
-priv fn second_response -> List<HPACK.Field>
+priv def second_response -> List<HPACK.Field>
   hpack_fields(
     [
       (":status", "307"),
@@ -42,7 +42,7 @@ priv fn second_response -> List<HPACK.Field>
   )
 end
 
-priv fn third_response -> List<HPACK.Field>
+priv def third_response -> List<HPACK.Field>
   cookie = "foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1"
 
   hpack_fields(
@@ -57,7 +57,7 @@ priv fn third_response -> List<HPACK.Field>
   )
 end
 
-priv fn first_request -> List<HPACK.Field>
+priv def first_request -> List<HPACK.Field>
   hpack_fields(
     [
       (":method", "GET"),
@@ -68,7 +68,7 @@ priv fn first_request -> List<HPACK.Field>
   )
 end
 
-priv fn second_request -> List<HPACK.Field>
+priv def second_request -> List<HPACK.Field>
   hpack_fields(
     [
       (":method", "GET"),
@@ -80,7 +80,7 @@ priv fn second_request -> List<HPACK.Field>
   )
 end
 
-priv fn third_request -> List<HPACK.Field>
+priv def third_request -> List<HPACK.Field>
   hpack_fields(
     [
       (":method", "GET"),

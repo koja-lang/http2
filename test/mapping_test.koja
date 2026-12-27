@@ -2,7 +2,7 @@ alias HTTP.Method
 
 # What `Mapping.request` gives for the pseudo headers of a `GET`
 # request and more fields after them.
-priv fn map_request(more: List<(String, String)>)
+priv def map_request(more: List<(String, String)>)
   -> Result<HTTP.Request, Mapping.Rejection>
 
   Mapping.request(hpack_fields(get_fields().concat(more)))
@@ -10,7 +10,7 @@ end
 
 # The rejection, if any, that `Mapping.request` gives for a list of
 # pairs of name and value.
-priv fn request_rejection(pairs: List<(String, String)>)
+priv def request_rejection(pairs: List<(String, String)>)
   -> Option<Mapping.Rejection>
 
   Mapping.request(hpack_fields(pairs)).err()
@@ -18,13 +18,13 @@ end
 
 # The rejection, if any, that `Mapping.response` gives for a list of
 # pairs of name and value.
-priv fn response_rejection(pairs: List<(String, String)>)
+priv def response_rejection(pairs: List<(String, String)>)
   -> Option<Mapping.Rejection>
 
   Mapping.response(hpack_fields(pairs)).err()
 end
 
-priv fn malformed -> Option<Mapping.Rejection>
+priv def malformed -> Option<Mapping.Rejection>
   Option.Some(Mapping.Rejection.Malformed)
 end
 

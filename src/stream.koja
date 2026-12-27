@@ -34,7 +34,7 @@ struct Stream
 
   # Records a DATA frame that arrived. `size` is what the frame takes
   # from the window, and `count` is the number of body bytes in it.
-  fn accept(self, size: Int, count: Int) -> Stream
+  def accept(self, size: Int, count: Int) -> Stream
     self.credit += size
     self.receive_window = self.receive_window.consume(size)
     self.received += count
@@ -43,7 +43,7 @@ struct Stream
 
   # Tells if the body that arrived is the size that the head declared.
   # A head with no `content-length` allows every size.
-  fn complete?(self) -> Bool
+  def complete?(self) -> Bool
     match self.declared
       Option.Some(length) -> self.received == length
       Option.None -> true
@@ -52,21 +52,21 @@ struct Stream
 
   # Returns the stream after this end sends the last frame of its
   # message.
-  fn end_local(self) -> Stream
+  def end_local(self) -> Stream
     self.state = self.state.end_local()
     self
   end
 
   # Returns the stream after the peer sends the last frame of its
   # message.
-  fn end_remote(self) -> Stream
+  def end_remote(self) -> Stream
     self.state = self.state.end_remote()
     self
   end
 
   # Returns an open stream with the two windows that the settings
   # give it.
-  fn new(receive_window: Int, send_window: Int) -> Stream
+  def new(receive_window: Int, send_window: Int) -> Stream
     Stream{
       receive_window: Window{size: receive_window},
       send_window: Window{size: send_window},
@@ -74,7 +74,7 @@ struct Stream
   end
 
   # Tells if the body that arrived is larger than the head declared.
-  fn overrun?(self) -> Bool
+  def overrun?(self) -> Bool
     match self.declared
       Option.Some(length) -> self.received > length
       Option.None -> false
@@ -83,7 +83,7 @@ struct Stream
 
   # Gives the credit back to the window, and returns the stream with
   # the number of bytes to put in a WINDOW_UPDATE frame.
-  fn take_credit(self) -> (Stream, Int)
+  def take_credit(self) -> (Stream, Int)
     credit = self.credit
     self.credit = 0
     self.receive_window = self.receive_window.restore(credit)

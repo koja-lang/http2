@@ -40,7 +40,7 @@ struct Collector<T: Collector.Message>
   larger than `max_body_bytes`. A failed call returns no collector, so
   the entry stays until `discard`.
   """
-  fn append(self, stream: StreamID, data: Binary)
+  def append(self, stream: StreamID, data: Binary)
     -> Collector<T> ! Collector.Error
 
     match self.entries.get(stream)
@@ -66,7 +66,7 @@ struct Collector<T: Collector.Message>
   Drops the entry for `stream`. The owner calls it for a `Reset`
   event, and after `append` fails.
   """
-  fn discard(self, stream: StreamID) -> Collector<T>
+  def discard(self, stream: StreamID) -> Collector<T>
     self.entries = self.entries.remove(stream)
     self
   end
@@ -76,7 +76,7 @@ struct Collector<T: Collector.Message>
   with the whole body, or `Option.None` when the collector holds no
   entry for the stream.
   """
-  fn finish(self, stream: StreamID) -> (Collector<T>, Option<T>)
+  def finish(self, stream: StreamID) -> (Collector<T>, Option<T>)
     match self.entries.get(stream)
       Option.Some(entry) ->
         body = <<>>
@@ -97,7 +97,7 @@ struct Collector<T: Collector.Message>
   Returns a collector with no entries. `max_body_bytes` is the largest
   body that it builds.
   """
-  fn new(max_body_bytes: Int) -> Collector<T>
+  def new(max_body_bytes: Int) -> Collector<T>
     Collector{max_body_bytes: max_body_bytes}
   end
 
@@ -109,7 +109,7 @@ struct Collector<T: Collector.Message>
   of the head is larger than `max_body_bytes`. The collector then
   holds no entry for the stream.
   """
-  fn start(self, stream: StreamID, head: T) -> Collector<T> ! Collector.Error
+  def start(self, stream: StreamID, head: T) -> Collector<T> ! Collector.Error
     match head.declared_length()
       Option.Some(length) when length > self.max_body_bytes ->
         fail Collector.Error.BodyTooLarge

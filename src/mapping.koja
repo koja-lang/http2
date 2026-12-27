@@ -25,7 +25,7 @@ priv struct Mapping
   #
   # The rules for `:path` and `:authority` repeat those of
   # `HTTP.Request.Parser`, which are private to the standard library.
-  fn request(fields: List<HPACK.Field>) -> Request ! Mapping.Rejection
+  def request(fields: List<HPACK.Field>) -> Request ! Mapping.Rejection
     head = try Mapping.head(fields)
 
     if head.status.some?()
@@ -42,7 +42,7 @@ priv struct Mapping
     _ = try Mapping.content_length(head.headers)
 
     method = Method.from_string(name)
-      rescue _ -> fail Mapping.Rejection.UnsupportedMethod(name)
+      rescue _ -> fail Mapping.Rejection.UnsupportedMethod(name) end
 
     Request{
       body: <<>>,
@@ -55,7 +55,7 @@ priv struct Mapping
 
   # Makes the fields of a header block from a request. Fails when the
   # URI of the request does not have what the pseudo headers need.
-  fn request_fields(request: Request) -> List<HPACK.Field> ! Error
+  def request_fields(request: Request) -> List<HPACK.Field> ! Error
     fields = [Mapping.field(":method", request.method.to_string())]
 
     if request.method == Method.Connect
@@ -91,7 +91,7 @@ priv struct Mapping
 
   # Makes a response with an empty body from the fields of a header
   # block.
-  fn response(fields: List<HPACK.Field>) -> Response ! Mapping.Rejection
+  def response(fields: List<HPACK.Field>) -> Response ! Mapping.Rejection
     head = try Mapping.head(fields)
     status = try head.status.or_err(Mapping.Rejection.Malformed)
 
@@ -99,7 +99,7 @@ priv struct Mapping
       fail Mapping.Rejection.Malformed
     end
 
-    code = status.to_int() rescue _ -> fail Mapping.Rejection.Malformed
+    code = status.to_int() rescue _ -> fail Mapping.Rejection.Malformed end
     _ = try Mapping.content_length(head.headers)
 
     Response{
@@ -111,7 +111,7 @@ priv struct Mapping
   end
 
   # Makes the fields of a header block from a response.
-  fn response_fields(response: Response) -> List<HPACK.Field>
+  def response_fields(response: Response) -> List<HPACK.Field>
     fields = [Mapping.field(":status", "#{response.status.code}")]
     fields = fields.concat(Mapping.header_fields(response.headers, false))
 
@@ -126,9 +126,9 @@ priv struct Mapping
   end
 
   # Reads an authority into a URI that has only a host and a port.
-  priv fn authority(text: String) -> URI ! Mapping.Rejection
+  priv def authority(text: String) -> URI ! Mapping.Rejection
     parsed = URI.parse("//" <> text)
-      rescue _ -> fail Mapping.Rejection.Malformed
+      rescue _ -> fail Mapping.Rejection.Malformed end
 
     host_only = parsed.path.empty?() and parsed.query.none?()
       and parsed.fragment.none?() and parsed.userinfo.none?()
@@ -143,7 +143,7 @@ priv struct Mapping
   # The host of a URI with its port, or `Option.None` when the URI
   # has no host. An IPv6 host gets brackets. The default port of the
   # scheme is left out unless `always_port` is set.
-  priv fn authority_text(uri: URI, always_port: Bool) -> Option<String>
+  priv def authority_text(uri: URI, always_port: Bool) -> Option<String>
     host = uri.host.or("")
 
     if host.empty?()
@@ -161,7 +161,7 @@ priv struct Mapping
 
   # Fails for a header name that HTTP/2 does not allow. A name has no
   # uppercase letter, no colon, no space, and no control character.
-  priv fn check_name(name: Binary) ! Mapping.Rejection
+  priv def check_name(name: Binary) ! Mapping.Rejection
     position = 0
     size = name.byte_size()
 
@@ -184,7 +184,7 @@ priv struct Mapping
 
   # Fails for a header value that HTTP/2 does not allow. A value has
   # no NUL, no line break, and no space or tab at its start or end.
-  priv fn check_value(value: Binary) ! Mapping.Rejection
+  priv def check_value(value: Binary) ! Mapping.Rejection
     position = 0
     size = value.byte_size()
 
@@ -205,7 +205,7 @@ priv struct Mapping
   # Returns the `content-length` of a message, or `Option.None` when
   # the headers have none. Fails for a value that is not a number, and
   # for two values that differ.
-  priv fn content_length(headers: Headers) -> Option<Int> ! Mapping.Rejection
+  priv def content_length(headers: Headers) -> Option<Int> ! Mapping.Rejection
     found: Option<Int> = Option.None
 
     for value in headers.get_all("content-length")
@@ -213,7 +213,7 @@ priv struct Mapping
         fail Mapping.Rejection.Malformed
       end
 
-      length = value.to_int() rescue _ -> fail Mapping.Rejection.Malformed
+      length = value.to_int() rescue _ -> fail Mapping.Rejection.Malformed end
 
       if found.or(length) != length
         fail Mapping.Rejection.Malformed
@@ -225,29 +225,30 @@ priv struct Mapping
     found
   end
 
-  priv fn default_port?(uri: URI, port: Int) -> Bool
+  priv def default_port?(uri: URI, port: Int) -> Bool
     match uri.scheme
       Option.Some(scheme) -> URI.default_port(scheme) == Option.Some(port)
       Option.None -> false
     end
   end
 
-  priv fn field(name: String, value: String) -> HPACK.Field
+  priv def field(name: String, value: String) -> HPACK.Field
     HPACK.Field{name: name.to_binary(), value: value.to_binary()}
   end
 
   # Sorts the fields of a header block into a head. Fails for a
   # pseudo header after a header, and for a field that HTTP/2 does not
   # allow. Joins the pieces of a `cookie` header that the peer split.
-  priv fn head(fields: List<HPACK.Field>) -> Mapping.Head ! Mapping.Rejection
+  priv def head(fields: List<HPACK.Field>) -> Mapping.Head ! Mapping.Rejection
     cookies: List<String> = []
     head = Mapping.Head{headers: Headers.new()}
     pseudo = true
 
     for field in fields
-      name = field.name.to_string() rescue _ -> fail Mapping.Rejection.Malformed
+      name = field.name.to_string()
+        rescue _ -> fail Mapping.Rejection.Malformed end
       value = field.value.to_string()
-        rescue _ -> fail Mapping.Rejection.Malformed
+        rescue _ -> fail Mapping.Rejection.Malformed end
 
       try Mapping.check_value(field.value)
 
@@ -285,7 +286,7 @@ priv struct Mapping
   # Tells if HTTP/2 can carry a header. It cannot carry a header that
   # belongs to one HTTP/1.1 connection, and `te` can only say
   # `trailers`.
-  priv fn header?(name: String, value: String) -> Bool
+  priv def header?(name: String, value: String) -> Bool
     if name == "te"
       return value == "trailers"
     end
@@ -296,7 +297,7 @@ priv struct Mapping
   # Makes fields from the headers of a message. Names go to lowercase.
   # The headers that HTTP/2 cannot carry are left out, and so is
   # `Host` for a request, because `:authority` carries the host.
-  priv fn header_fields(headers: Headers, request: Bool) -> List<HPACK.Field>
+  priv def header_fields(headers: Headers, request: Bool) -> List<HPACK.Field>
     fields: List<HPACK.Field> = []
 
     for entry in headers.entries
@@ -312,7 +313,7 @@ priv struct Mapping
     fields
   end
 
-  priv fn length_expected?(request: Request) -> Bool
+  priv def length_expected?(request: Request) -> Bool
     if request.body.byte_size() > 0
       return true
     end
@@ -323,7 +324,7 @@ priv struct Mapping
     end
   end
 
-  priv fn path_uri(path: String, query: Option<String>) -> URI
+  priv def path_uri(path: String, query: Option<String>) -> URI
     URI{
       fragment: Option.None,
       host: Option.None,
@@ -337,7 +338,7 @@ priv struct Mapping
 
   # Reads `:path` into a URI that has only a path and a query. The
   # query is kept as it arrived.
-  priv fn path(text: String, method: String) -> URI ! Mapping.Rejection
+  priv def path(text: String, method: String) -> URI ! Mapping.Rejection
     if text == "*"
       if method != "OPTIONS"
         fail Mapping.Rejection.Malformed
@@ -355,7 +356,7 @@ priv struct Mapping
     # A path that starts with `//` reads as a host on its own, so
     # parse the path behind a placeholder host.
     origin = URI.parse("http://localhost" <> location)
-      rescue _ -> fail Mapping.Rejection.Malformed
+      rescue _ -> fail Mapping.Rejection.Malformed end
 
     Mapping.path_uri(origin.path, query)
   end
@@ -363,7 +364,7 @@ priv struct Mapping
   # Builds the URI of a request from its pseudo headers. `CONNECT`
   # has only an authority. Every other method has a scheme and a path,
   # and takes its host from `:authority` or from `host`.
-  priv fn request_uri(head: Mapping.Head, method: String)
+  priv def request_uri(head: Mapping.Head, method: String)
     -> URI ! Mapping.Rejection
 
     if method == "CONNECT"
@@ -401,7 +402,7 @@ priv struct Mapping
     uri
   end
 
-  priv fn split_query(target: String) -> (String, Option<String>)
+  priv def split_query(target: String) -> (String, Option<String>)
     parts = target.split("?")
     location = parts.get(0).unwrap()
 
@@ -415,7 +416,7 @@ priv struct Mapping
 
   # The value of `:path`, which is the path and the query of a URI.
   # An empty path goes on the wire as `/`.
-  priv fn target(uri: URI) -> String
+  priv def target(uri: URI) -> String
     path = uri.path.empty?() ? "/" : uri.path
 
     match uri.query

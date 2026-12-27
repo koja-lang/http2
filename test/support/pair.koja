@@ -10,7 +10,7 @@ priv struct Pair
   server_events: List<ServerConnection.Event> = []
 
   # Returns a pair after the opening exchange, with no events.
-  fn new(client: Settings, server: Settings) -> Pair
+  def new(client: Settings, server: Settings) -> Pair
     pair = Pair{
       client: ClientConnection.new(client),
       server: ServerConnection.new(server),
@@ -22,13 +22,13 @@ priv struct Pair
 
   # Moves the output of each end to the other end until both ends are
   # quiet.
-  fn pump(self) -> Pair
+  def pump(self) -> Pair
     self.pump_in_chunks(1000000)
   end
 
   # Does what `pump` does, and gives an end at most `chunk` bytes in
   # one `read`, so a test can make frames arrive in pieces.
-  fn pump_in_chunks(self, chunk: Int) -> Pair
+  def pump_in_chunks(self, chunk: Int) -> Pair
     pair = self
 
     loop
@@ -48,7 +48,7 @@ priv struct Pair
   end
 
   # Returns the events of both ends and clears them.
-  fn take_events(self)
+  def take_events(self)
     -> (Pair, List<ClientConnection.Event>, List<ServerConnection.Event>)
 
     client_events = self.client_events
@@ -58,7 +58,7 @@ priv struct Pair
     (self, client_events, server_events)
   end
 
-  priv fn to_client(self, bytes: Binary, chunk: Int) -> Pair
+  priv def to_client(self, bytes: Binary, chunk: Int) -> Pair
     position = 0
 
     loop
@@ -76,7 +76,7 @@ priv struct Pair
     self
   end
 
-  priv fn to_server(self, bytes: Binary, chunk: Int) -> Pair
+  priv def to_server(self, bytes: Binary, chunk: Int) -> Pair
     position = 0
 
     loop

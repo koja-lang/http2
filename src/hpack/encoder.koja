@@ -41,7 +41,7 @@ struct HPACK.Encoder
   Encodes one header block from a list of fields. Returns the encoder
   with its new table, and the block.
   """
-  fn encode(self, fields: List<HPACK.Field>) -> (HPACK.Encoder, Binary)
+  def encode(self, fields: List<HPACK.Field>) -> (HPACK.Encoder, Binary)
     block = <<>>
 
     for table_size in self.updates
@@ -70,7 +70,7 @@ struct HPACK.Encoder
   the size changed more than one time since the last block, the block
   gives the smallest size and then the last size.
   """
-  fn set_max_table_size(self, max_table_size: Int) -> HPACK.Encoder
+  def set_max_table_size(self, max_table_size: Int) -> HPACK.Encoder
     table_size = max_table_size < ENCODER_MAX_TABLE_SIZE
       ? max_table_size
       : ENCODER_MAX_TABLE_SIZE
@@ -85,7 +85,7 @@ struct HPACK.Encoder
     self
   end
 
-  priv fn encode_field(self, field: HPACK.Field, found: HPACK.Match) -> Binary
+  priv def encode_field(self, field: HPACK.Field, found: HPACK.Match) -> Binary
     match found
       HPACK.Match.Exact(index) -> HPACK.encode_integer(index, 7, 0x80)
       HPACK.Match.Name(index) -> self.encode_literal(field, found, index)
@@ -95,7 +95,7 @@ struct HPACK.Encoder
 
   # Writes a literal field. `name_index` is the index of an entry
   # with the same name, or 0 when the name goes on the wire.
-  priv fn encode_literal(
+  priv def encode_literal(
     self,
     field: HPACK.Field,
     found: HPACK.Match,
@@ -120,7 +120,7 @@ struct HPACK.Encoder
 
   # Tells if the encoder adds the field to the dynamic table. A field
   # that is in a table, is sensitive, or does not fit stays out.
-  priv fn index?(self, field: HPACK.Field, found: HPACK.Match) -> Bool
+  priv def index?(self, field: HPACK.Field, found: HPACK.Match) -> Bool
     match found
       HPACK.Match.Exact(_) ->
         false
@@ -131,7 +131,7 @@ struct HPACK.Encoder
     end
   end
 
-  priv fn sensitive?(field: HPACK.Field) -> Bool
+  priv def sensitive?(field: HPACK.Field) -> Bool
     SENSITIVE_NAMES.any?(name -> name == field.name)
   end
 end

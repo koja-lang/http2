@@ -11,7 +11,7 @@ struct HPACK.Field
   RFC 7541 section 4.1 defines it. It is the bytes of the name and
   the value plus 32.
   """
-  fn size(self) -> Int
+  def size(self) -> Int
     self.name.byte_size() + self.value.byte_size() + 32
   end
 end

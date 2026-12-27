@@ -1,5 +1,5 @@
 # Every byte value from 0 to 255, in order.
-priv fn every_byte -> Binary
+priv def every_byte -> Binary
   bytes = <<>>
   value = 0
 
@@ -14,9 +14,7 @@ end
 test "the code lengths make a complete code"
   total = HUFFMAN_LENGTHS.reduce(
     0,
-    fn (sum: Int, length: Int) -> Int
-      sum + 1.bsl(HUFFMAN_MAX_LENGTH - length)
-    end,
+    (sum: Int, length: Int) -> sum + 1.bsl(HUFFMAN_MAX_LENGTH - length),
   )
 
   assert total == 1.bsl(HUFFMAN_MAX_LENGTH)
